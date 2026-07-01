@@ -1,0 +1,176 @@
+
+Clone hyperledger/fabric-samples repo
+
+===> Cloning hyperledger/fabric-samples repo
+Cloning into 'fabric-samples'...
+fabric-samples v2.5.10 does not exist, defaulting to main. fabric-samples main branch is intended to work with recent versions of fabric.
+
+Pull Hyperledger Fabric binaries
+
+===> Downloading version 2.5.10 platform specific fabric binaries
+===> Downloading:  https://github.com/hyperledger/fabric/releases/download/v2.5.10/hyperledger-fabric-linux-amd64-2.5.10.tar.gz
+===> Will unpack to: /home2/shiva/coldchain-blockchain/network/fabric-samples
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  2  115M    2 2413k    0     0  1863k      0  0:01:03  0:00:01  0:01:02 1863k  8  115M    8 10.1M    0     0  4515k      0  0:00:26  0:00:02  0:00:24 7950k 17  115M   17 19.7M    0     0  6135k      0  0:00:19  0:00:03  0:00:16 8903k 17  115M   17 20.6M    0     0  4920k      0  0:00:24  0:00:04  0:00:20 6238k 23  115M   23 26.7M    0     0  5164k      0  0:00:22  0:00:05  0:00:17 6234k 29  115M   29 33.9M    0     0  5348k      0  0:00:22  0:00:06  0:00:16 6217k 34  115M   34 40.0M    0     0  5416k      0  0:00:21  0:00:07  0:00:14 5810k 34  115M   34 40.2M    0     0  4958k      0  0:00:23  0:00:08  0:00:15 4183k 36  115M   36 41.9M    0     0  4617k      0  0:00:25  0:00:09  0:00:16 4356k 43  115M   43 50.0M    0     0  4952k      0  0:00:23  0:00:10  0:00:13 4729k 51  115M   51 59.7M    0     0  5416k      0  0:00:21  0:00:11  0:00:10 5508k 54  115M   54 63.0M    0     0  5195k      0  0:00:22  0:00:12  0:00:10 4851k 60  115M   60 70.0M    0     0  5352k      0  0:00:22  0:00:13  0:00:09 5996k 69  115M   69 80.0M    0     0  5715k      0  0:00:20  0:00:14  0:00:06 7741k 74  115M   74 86.9M    0     0  5803k      0  0:00:20  0:00:15  0:00:05 7571k 80  115M   80 93.3M    0     0  5863k      0  0:00:20  0:00:16  0:00:04 6874k 86  115M   86  100M    0     0  5937k      0  0:00:19  0:00:17  0:00:02 7827k 98  115M   98  113M    0     0  6373k      0  0:00:18  0:00:18 --:--:-- 9165k100  115M  100  115M    0     0  6429k      0  0:00:18  0:00:18 --:--:-- 8909k
+==> Done.
+===> Downloading version 1.5.17 platform specific fabric-ca-client binary
+===> Downloading:  https://github.com/hyperledger/fabric-ca/releases/download/v1.5.17/hyperledger-fabric-ca-linux-amd64-1.5.17.tar.gz
+===> Will unpack to: /home2/shiva/coldchain-blockchain/network/fabric-samples
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  0 31.6M    0 10973    0     0  13324      0  0:41:31 --:--:--  0:41:31 13324 40 31.6M   40 12.8M    0     0  7218k      0  0:00:04  0:00:01  0:00:03 12.8M 80 31.6M   80 25.4M    0     0  9228k      0  0:00:03  0:00:02  0:00:01 12.7M100 31.6M  100 31.6M    0     0  9751k      0  0:00:03  0:00:03 --:--:-- 12.6M
+==> Done.
+
+Pull Hyperledger Fabric docker images
+
+FABRIC_IMAGES: peer orderer ccenv baseos
+===> Pulling fabric Images
+====>  docker.io/hyperledger/fabric-peer:2.5.10
+2.5.10: Pulling from hyperledger/fabric-peer
+602d8ad51b81: Pulling fs layer
+fd10cc9a47ca: Pulling fs layer
+39b5d7e8f6cb: Pulling fs layer
+51925a4bee08: Pulling fs layer
+974f4c408177: Pulling fs layer
+51925a4bee08: Waiting
+974f4c408177: Waiting
+08ae81dc7126: Pulling fs layer
+08ae81dc7126: Waiting
+602d8ad51b81: Download complete
+602d8ad51b81: Pull complete
+fd10cc9a47ca: Verifying Checksum
+fd10cc9a47ca: Download complete
+fd10cc9a47ca: Pull complete
+39b5d7e8f6cb: Download complete
+39b5d7e8f6cb: Pull complete
+51925a4bee08: Verifying Checksum
+51925a4bee08: Download complete
+51925a4bee08: Pull complete
+08ae81dc7126: Verifying Checksum
+08ae81dc7126: Download complete
+974f4c408177: Verifying Checksum
+974f4c408177: Download complete
+974f4c408177: Pull complete
+08ae81dc7126: Pull complete
+Digest: sha256:e0c46dee095cfc18f88b61286b190ba7f527d0b132363f14d20e7b4ae35b3d26
+Status: Downloaded newer image for hyperledger/fabric-peer:2.5.10
+docker.io/hyperledger/fabric-peer:2.5.10
+====>  docker.io/hyperledger/fabric-orderer:2.5.10
+2.5.10: Pulling from hyperledger/fabric-orderer
+602d8ad51b81: Already exists
+e46165c506b6: Pulling fs layer
+d7d914721a9b: Pulling fs layer
+4aec019b764c: Pulling fs layer
+acf256161128: Pulling fs layer
+acf256161128: Waiting
+c52f5e608bef: Pulling fs layer
+c52f5e608bef: Waiting
+4aec019b764c: Verifying Checksum
+4aec019b764c: Download complete
+e46165c506b6: Verifying Checksum
+e46165c506b6: Download complete
+e46165c506b6: Pull complete
+acf256161128: Download complete
+c52f5e608bef: Download complete
+d7d914721a9b: Verifying Checksum
+d7d914721a9b: Download complete
+d7d914721a9b: Pull complete
+4aec019b764c: Pull complete
+acf256161128: Pull complete
+c52f5e608bef: Pull complete
+Digest: sha256:c2266d3b4ebc2489751ccddfac2628ef3030e89c266c0dd47430c56a4706df88
+Status: Downloaded newer image for hyperledger/fabric-orderer:2.5.10
+docker.io/hyperledger/fabric-orderer:2.5.10
+====>  docker.io/hyperledger/fabric-ccenv:2.5.10
+2.5.10: Pulling from hyperledger/fabric-ccenv
+602d8ad51b81: Already exists
+924fcf023a78: Pulling fs layer
+8c56014b094f: Pulling fs layer
+45f60f1a5313: Pulling fs layer
+313fbc3e75a3: Pulling fs layer
+b58323050ef8: Pulling fs layer
+67718f0bd4a9: Pulling fs layer
+313fbc3e75a3: Waiting
+b58323050ef8: Waiting
+67718f0bd4a9: Waiting
+45f60f1a5313: Verifying Checksum
+45f60f1a5313: Download complete
+313fbc3e75a3: Verifying Checksum
+313fbc3e75a3: Download complete
+b58323050ef8: Download complete
+67718f0bd4a9: Verifying Checksum
+67718f0bd4a9: Download complete
+8c56014b094f: Verifying Checksum
+8c56014b094f: Download complete
+924fcf023a78: Verifying Checksum
+924fcf023a78: Download complete
+924fcf023a78: Pull complete
+8c56014b094f: Pull complete
+45f60f1a5313: Pull complete
+313fbc3e75a3: Pull complete
+b58323050ef8: Pull complete
+67718f0bd4a9: Pull complete
+Digest: sha256:2c6d4faa73d53dccbf7b847516fb3fadbe5589cf9b6be52c6a6405c9de61bcba
+Status: Downloaded newer image for hyperledger/fabric-ccenv:2.5.10
+docker.io/hyperledger/fabric-ccenv:2.5.10
+====>  docker.io/hyperledger/fabric-baseos:2.5.10
+2.5.10: Pulling from hyperledger/fabric-baseos
+602d8ad51b81: Already exists
+52ad0a6ccbef: Pulling fs layer
+381c394ba605: Pulling fs layer
+b09ae97ea36c: Pulling fs layer
+381c394ba605: Verifying Checksum
+381c394ba605: Download complete
+b09ae97ea36c: Verifying Checksum
+b09ae97ea36c: Download complete
+52ad0a6ccbef: Verifying Checksum
+52ad0a6ccbef: Download complete
+52ad0a6ccbef: Pull complete
+381c394ba605: Pull complete
+b09ae97ea36c: Pull complete
+Digest: sha256:f5695b21393f72de75813a1a788dd976c635454b76869910e33230372281a782
+Status: Downloaded newer image for hyperledger/fabric-baseos:2.5.10
+docker.io/hyperledger/fabric-baseos:2.5.10
+===> Pulling fabric ca Image
+====>  ghcr.io/hyperledger/fabric-ca:1.5.17
+1.5.17: Pulling from hyperledger/fabric-ca
+6f4ebca3e823: Pulling fs layer
+b9649d3f054a: Pulling fs layer
+0b966e606d9a: Pulling fs layer
+18afb8c8d2a4: Pulling fs layer
+18afb8c8d2a4: Waiting
+0b966e606d9a: Verifying Checksum
+0b966e606d9a: Download complete
+b9649d3f054a: Verifying Checksum
+b9649d3f054a: Download complete
+18afb8c8d2a4: Verifying Checksum
+18afb8c8d2a4: Download complete
+6f4ebca3e823: Verifying Checksum
+6f4ebca3e823: Download complete
+6f4ebca3e823: Pull complete
+b9649d3f054a: Pull complete
+0b966e606d9a: Pull complete
+18afb8c8d2a4: Pull complete
+Digest: sha256:453a0a727e82c4960b797e379adc231e853ee23ae7526db53afef77b5074117e
+Status: Downloaded newer image for ghcr.io/hyperledger/fabric-ca:1.5.17
+ghcr.io/hyperledger/fabric-ca:1.5.17
+===> List out hyperledger images
+ghcr.io/hyperledger/fabric-ca   1.5.17    0548296e36d4   3 months ago    244MB
+hyperledger/fabric-ca           1.5       0548296e36d4   3 months ago    244MB
+hyperledger/fabric-ca           1.5.17    0548296e36d4   3 months ago    244MB
+hyperledger/fabric-ca           latest    0548296e36d4   3 months ago    244MB
+hyperledger/fabric-peer         2.5       cc620862e74b   20 months ago   144MB
+hyperledger/fabric-peer         2.5.10    cc620862e74b   20 months ago   144MB
+hyperledger/fabric-peer         latest    cc620862e74b   20 months ago   144MB
+hyperledger/fabric-orderer      2.5       628a813c1413   20 months ago   112MB
+hyperledger/fabric-orderer      2.5.10    628a813c1413   20 months ago   112MB
+hyperledger/fabric-orderer      latest    628a813c1413   20 months ago   112MB
+hyperledger/fabric-ccenv        2.5       a415e4b3ca00   20 months ago   656MB
+hyperledger/fabric-ccenv        2.5.10    a415e4b3ca00   20 months ago   656MB
+hyperledger/fabric-ccenv        latest    a415e4b3ca00   20 months ago   656MB
+hyperledger/fabric-baseos       2.5       ef46d4354236   20 months ago   131MB
+hyperledger/fabric-baseos       2.5.10    ef46d4354236   20 months ago   131MB
+hyperledger/fabric-baseos       latest    ef46d4354236   20 months ago   131MB
