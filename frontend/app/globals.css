@@ -98,10 +98,16 @@ label { display: block; color: var(--muted); margin: 8px 0 4px; font-size: 12px;
   display: inline-block; padding: 3px 10px; border-radius: 999px;
   font-size: 12px; font-weight: 700; letter-spacing: 0.3px;
 }
-.badge.CREATED { background: #12241a; color: #9fd8ae; border: 1px solid var(--border); }
+.badge.REGISTERED { background: #12241a; color: #9fd8ae; border: 1px solid var(--border); }
 .badge.IN_TRANSIT { background: #0c2b1a; color: var(--accent); border: 1px solid #1d4d30; }
-.badge.BREACHED { background: #3a0f12; color: var(--red); border: 1px solid #5d1a1f; }
-.badge.DELIVERED { background: #0c2b1a; color: var(--green); border: 1px solid #1d4d30; }
+.badge.COMPLETE { background: #0c2b1a; color: var(--green); border: 1px solid #1d4d30; }
+
+/* ---- attribute chips (stage params) ---- */
+.chip {
+  display: inline-block; background: var(--panel2); border: 1px solid var(--border);
+  border-radius: 999px; padding: 2px 10px; font-size: 11px; margin: 2px 6px 2px 0;
+}
+.chip .k { color: var(--muted); margin-right: 4px; }
 
 .muted { color: var(--muted); }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
@@ -123,8 +129,7 @@ label { display: block; color: var(--muted); margin: 8px 0 4px; font-size: 12px;
   content: ""; position: absolute; left: -22px; top: 4px;
   width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
 }
-.timeline .ev.TEMP_BREACH::before { background: var(--red); }
-.timeline .ev.DELIVERED::before { background: var(--green); }
+.timeline .ev.complete::before { background: var(--green); }
 
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); font-size: 12px; }

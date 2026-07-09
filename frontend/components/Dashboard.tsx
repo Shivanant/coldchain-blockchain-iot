@@ -2,28 +2,28 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  createShipment,
   getRole,
   getUser,
   health,
   listShipments,
   logout,
+  registerShipment,
   WS_URL,
 } from "@/lib/api";
-import type { Role, Shipment, WSMessage } from "@/lib/types";
+import type { Role, SensorShipment, WSMessage } from "@/lib/types";
 import ShipmentDetail from "./ShipmentDetail";
-import SimPanel from "./SimPanel";
+import SensorSimPanel from "./SensorSimPanel";
 
 export default function Dashboard({ onLogout }: { onLogout: () => void }) {
   const role = (getRole() || "user") as Role;
   const user = getUser();
   const [ledgerMode, setLedgerMode] = useState("");
-  const [anchorMode, setAnchorMode] = useState("");
-  const [shipments, setShipments] = useState<Shipment[]>([]);
+  const [shipments, setShipments] = useState<SensorShipment[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [alerts, setAlerts] = useState<{ text: string; warn?: boolean }[]>([]);
-  const [liveReadings, setLiveReadings] = useState<Record<string, { tempC: number; ts: string }[]>>({});
+  const [liveReadings, setLiveReadings] = useState<
+    Record<string, { tempC: number; humidity?: number; ts: string }[]>
+  >({});
   const wsRef = useRef<WebSocket | null>(null);
 
   const refresh = useCallback(() => setRefreshKey((k) => k + 1), []);
@@ -38,43 +38,27 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
 
   useEffect(() => {
     health()
-      .then((h: any) => {
-        setLedgerMode(h.ledger);
-        setAnchorMode(h.anchorMode || "");
-      })
+      .then((h) => setLedgerMode(h.ledger))
       .catch(() => {});
     loadShipments();
   }, [loadShipments]);
 
-  // Websocket for live updates.
+  // Websocket for live updates pushed as the engine commits readings on-chain.
   useEffect(() => {
     const ws = new WebSocket(WS_URL);
     wsRef.current = ws;
     ws.onmessage = (e) => {
       try {
         const msg: WSMessage = JSON.parse(e.data);
-        if (msg.type === "reading") {
+        if (msg.type === "sensorReading") {
           const p = msg.payload;
           setLiveReadings((prev) => {
             const arr = prev[p.shipmentId] ? [...prev[p.shipmentId]] : [];
-            arr.push({ tempC: p.tempC, ts: p.ts });
+            arr.push({ tempC: p.tempC, humidity: p.humidity, ts: p.ts });
             return { ...prev, [p.shipmentId]: arr.slice(-200) };
           });
-        } else if (msg.type === "breach") {
-          const p = msg.payload;
-          setAlerts((a) => [
-            { text: `⛓ ON-CHAIN BREACH recorded for ${p.shipmentId} (sensor ${p.deviceId ?? "?"}, batch ${p.seq}): ${p.minTempC}–${p.maxTempC} °C` },
-            ...a,
-          ].slice(0, 8));
-          refresh();
-          loadShipments();
-        } else if (msg.type === "offrange") {
-          const p = msg.payload;
-          setAlerts((a) => [
-            { text: `⚠ Out-of-range reading on ${p.shipmentId} (sensor ${p.deviceId}): ${p.tempC} °C — OFF-CHAIN, press “Upload filtered data” to anchor it`, warn: true },
-            ...a.filter((x) => !x.warn || a.indexOf(x) < 2), // keep warnings from flooding
-          ].slice(0, 8));
-        } else if (msg.type === "shipmentUpdate" || msg.type === "batch") {
+          refresh(); // the reading is already committed on-chain — re-pull ledger state
+        } else if (msg.type === "stageUpdate" || msg.type === "shipmentPosted") {
           refresh();
           loadShipments();
         }
@@ -93,14 +77,11 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
       <div className="topbar">
         <div className="brand">
           ❄️ ColdChain
-          <small>
-            Hyperledger Fabric provenance · ledger: {ledgerMode || "…"}
-            {anchorMode && ` · anchor: ${anchorMode}`}
-          </small>
+          <small>Hyperledger Fabric provenance · ledger: {ledgerMode || "…"} · no database</small>
         </div>
         <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
           <span className="muted">
-            {user} · <span className={`badge ${role === "user" ? "CREATED" : "IN_TRANSIT"}`}>{role}</span>
+            {user} · <span className={`badge ${role === "user" ? "REGISTERED" : "IN_TRANSIT"}`}>{role}</span>
           </span>
           <button className="btn secondary" onClick={doLogout}>Sign out</button>
         </div>
@@ -110,12 +91,12 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
         <div className="layout">
           {/* left: shipments */}
           <div>
-            {(role === "seller" || role === "developer") && (
-              <CreateShipmentForm onCreated={loadShipments} />
+            {(role === "seller" || role === "shipper" || role === "developer") && (
+              <RegisterShipmentForm onCreated={loadShipments} />
             )}
             <div className="card">
-              <h3>Shipments</h3>
-              {shipments.length === 0 && <div className="muted">No shipments yet.</div>}
+              <h3>Shipments (on-chain)</h3>
+              {shipments.length === 0 && <div className="muted">No shipments on the ledger yet.</div>}
               {shipments.map((s) => (
                 <div
                   key={s.shipmentId}
@@ -126,7 +107,10 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
                     <span className="ttl">{s.shipmentId}</span>
                     <span className={`badge ${s.status}`}>{s.status}</span>
                   </div>
-                  <div className="muted" style={{ fontSize: 12 }}>{s.description}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    {s.description || "—"}
+                    {s.currentStage ? ` · stage ${s.currentStage}` : ""}
+                  </div>
                 </div>
               ))}
             </div>
@@ -134,13 +118,6 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
 
           {/* center: detail */}
           <div>
-            {alerts.length > 0 && (
-              <div style={{ marginBottom: 12 }}>
-                {alerts.map((a, i) => (
-                  <div className={`alert ${a.warn ? "warn" : ""}`} key={i}>{a.text}</div>
-                ))}
-              </div>
-            )}
             {selected ? (
               <ShipmentDetail
                 id={selected}
@@ -150,13 +127,13 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
                 onChanged={loadShipments}
               />
             ) : (
-              <div className="card muted">Select or create a shipment.</div>
+              <div className="card muted">Select or register a shipment.</div>
             )}
           </div>
 
-          {/* right: simulation rail */}
+          {/* right: sensor engine rail */}
           <div className="rail">
-            <SimPanel shipmentId={selected} />
+            <SensorSimPanel shipmentId={selected} role={role} />
           </div>
         </div>
       </div>
@@ -164,11 +141,10 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
   );
 }
 
-function CreateShipmentForm({ onCreated }: { onCreated: () => void }) {
-  const [id, setId] = useState("");
+function RegisterShipmentForm({ onCreated }: { onCreated: () => void }) {
+  const [shipmentId, setShipmentId] = useState("");
+  const [sensorId, setSensorId] = useState("");
   const [description, setDescription] = useState("");
-  const [minTempC, setMin] = useState(25);
-  const [maxTempC, setMax] = useState(40);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -176,8 +152,9 @@ function CreateShipmentForm({ onCreated }: { onCreated: () => void }) {
     setBusy(true);
     setErr("");
     try {
-      await createShipment({ id, description, minTempC, maxTempC, custodian: "seller" });
-      setId("");
+      await registerShipment({ shipmentId, sensorId, description });
+      setShipmentId("");
+      setSensorId("");
       setDescription("");
       onCreated();
     } catch (e: any) {
@@ -189,23 +166,20 @@ function CreateShipmentForm({ onCreated }: { onCreated: () => void }) {
 
   return (
     <div className="card">
-      <h3>Create shipment</h3>
+      <h3>Register shipment (on-chain)</h3>
       <label>Shipment ID</label>
-      <input value={id} onChange={(e) => setId(e.target.value)} placeholder="SHP-001" />
+      <input value={shipmentId} onChange={(e) => setShipmentId(e.target.value)} placeholder="SHP-001" />
+      <label>Sensor ID</label>
+      <input value={sensorId} onChange={(e) => setSensorId(e.target.value)} placeholder="SENS-1" />
       <label>Description</label>
-      <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Orchid plants, 12 pallets" />
-      <div className="row">
-        <div className="col">
-          <label>Min °C</label>
-          <input type="number" value={minTempC} onChange={(e) => setMin(Number(e.target.value))} />
-        </div>
-        <div className="col">
-          <label>Max °C</label>
-          <input type="number" value={maxTempC} onChange={(e) => setMax(Number(e.target.value))} />
-        </div>
-      </div>
-      <button className="btn" style={{ width: "100%", marginTop: 12 }} onClick={submit} disabled={busy || !id}>
-        {busy ? "Creating…" : "Create"}
+      <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Organic coffee lot" />
+      <button
+        className="btn"
+        style={{ width: "100%", marginTop: 12 }}
+        onClick={submit}
+        disabled={busy || !shipmentId || !sensorId}
+      >
+        {busy ? "Committing…" : "Register on blockchain"}
       </button>
       {err && <div className="err">{err}</div>}
     </div>

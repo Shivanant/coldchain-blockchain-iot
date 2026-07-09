@@ -1,39 +1,33 @@
 "use client";
 
 import {
+  CartesianGrid,
   Line,
   LineChart,
-  ReferenceArea,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
 } from "recharts";
 
 interface Point {
   tempC: number;
+  humidity?: number;
   ts: string;
 }
 
-export default function TempChart({
-  data,
-  min,
-  max,
-}: {
-  data: Point[];
-  min: number;
-  max: number;
-}) {
+// Plots the on-chain sensor readings (temperature line; humidity in the tooltip).
+export default function TempChart({ data }: { data: Point[] }) {
   const chartData = data.map((d, i) => ({
     i,
     tempC: d.tempC,
-    label: new Date(d.ts).toLocaleTimeString(),
+    humidity: d.humidity,
+    label: new Date(d.ts).toLocaleTimeString(), // GMT from chain → local for display
   }));
 
   const temps = data.map((d) => d.tempC);
-  const lo = Math.min(min - 5, ...(temps.length ? temps : [min]));
-  const hi = Math.max(max + 5, ...(temps.length ? temps : [max]));
+  const lo = temps.length ? Math.floor(Math.min(...temps)) - 2 : 0;
+  const hi = temps.length ? Math.ceil(Math.max(...temps)) + 2 : 10;
 
   return (
     <div style={{ width: "100%", height: 280 }}>
@@ -42,36 +36,27 @@ export default function TempChart({
           <CartesianGrid stroke="#1c3424" strokeDasharray="3 3" />
           <XAxis dataKey="label" stroke="#6fa37c" fontSize={11} minTickGap={40} />
           <YAxis stroke="#6fa37c" fontSize={11} domain={[lo, hi]} />
-          {/* Allowed temperature band */}
-          <ReferenceArea y1={min} y2={max} fill="#00e676" fillOpacity={0.08} />
           <Tooltip
             contentStyle={{ background: "#0f1a12", border: "1px solid #1c3424", borderRadius: 8, color: "#d9f4de" }}
             labelStyle={{ color: "#6fa37c" }}
+            formatter={(value: any, name: any) =>
+              name === "tempC" ? [`${value} °C`, "temp"] : [`${value} %`, "humidity"]
+            }
           />
           <Line
             type="monotone"
             dataKey="tempC"
             stroke="#00e676"
             strokeWidth={2}
-            dot={(props: any) => {
-              const { cx, cy, payload } = props;
-              const out = payload.tempC > max || payload.tempC < min;
-              return (
-                <circle
-                  key={payload.i}
-                  cx={cx}
-                  cy={cy}
-                  r={out ? 4 : 2.5}
-                  fill={out ? "#ff5252" : "#00e676"}
-                />
-              );
-            }}
+            dot={{ r: 2.5, fill: "#00e676" }}
             isAnimationActive={false}
           />
         </LineChart>
       </ResponsiveContainer>
       <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-        Shaded band = allowed range {min}–{max} °C. Red dots = out of range.
+        {data.length
+          ? `${data.length} reading(s), every one committed to the ledger · times shown in your local timezone`
+          : "No readings on-chain yet — start the sensor engine to stream data."}
       </div>
     </div>
   );

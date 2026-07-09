@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strconv"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/ajna/coldchain/backend/internal/config"
 	"github.com/hyperledger/fabric-gateway/pkg/client"
 	"github.com/hyperledger/fabric-gateway/pkg/identity"
+	gwproto "github.com/hyperledger/fabric-protos-go-apiv2/gateway"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 )
 
 // FabricLedger talks to a real Hyperledger Fabric network via the Gateway SDK.
@@ -23,8 +26,6 @@ type FabricLedger struct {
 	gateways  map[string]*client.Gateway
 	contracts map[string]*client.Contract
 }
-
-func ffloat(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 
 func newGrpcConnection(tlsCertPath, peerEndpoint, gatewayPeer string) (*grpc.ClientConn, error) {
 	pem, err := os.ReadFile(tlsCertPath)
@@ -66,7 +67,7 @@ func newSign(keyPath string) (identity.Sign, error) {
 // NewFabricLedger connects one gateway per configured role identity.
 func NewFabricLedger(cfg *config.Config) (*FabricLedger, error) {
 	if cfg.TLSCertPath == "" {
-		return nil, fmt.Errorf("FABRIC_TLS_CERT is required in fabric mode")
+		return nil, fmt.Errorf("FABRIC_TLS_CERT is required")
 	}
 	conn, err := newGrpcConnection(cfg.TLSCertPath, cfg.PeerEndpoint, cfg.GatewayPeer)
 	if err != nil {
@@ -111,7 +112,7 @@ func NewFabricLedger(cfg *config.Config) (*FabricLedger, error) {
 
 	if len(fl.contracts) == 0 {
 		fl.Close()
-		return nil, fmt.Errorf("no role identities configured for fabric mode")
+		return nil, fmt.Errorf("no role identities configured")
 	}
 	return fl, nil
 }
@@ -140,13 +141,46 @@ func (f *FabricLedger) contractFor(role string) (*client.Contract, error) {
 	return nil, fmt.Errorf("no fabric identity available for role %q", role)
 }
 
-func (f *FabricLedger) submit(role, fn string, args ...string) error {
+// chaincodeRespPrefix strips the transport framing ("chaincode response 500, ")
+// from peer error details, leaving the actual chaincode error message.
+var chaincodeRespPrefix = regexp.MustCompile(`^chaincode response \d+, `)
+
+// unwrapGatewayErr surfaces the real cause hidden inside a Fabric Gateway error.
+// The gateway returns "failed to endorse transaction, see attached details for
+// more info" with the chaincode/peer messages tucked into gRPC error details —
+// this pulls them out so API clients see the actual reason.
+func unwrapGatewayErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var msgs []string
+	for _, d := range status.Convert(err).Details() {
+		if ed, ok := d.(*gwproto.ErrorDetail); ok {
+			m := chaincodeRespPrefix.ReplaceAllString(ed.GetMessage(), "")
+			msgs = append(msgs, m)
+		}
+	}
+	if len(msgs) > 0 {
+		return fmt.Errorf("%s", strings.Join(msgs, "; "))
+	}
+	return err
+}
+
+// submitResult submits a transaction and returns its result payload (the stored
+// object as JSON).
+func (f *FabricLedger) submitResult(role, fn string, args ...string) (json.RawMessage, error) {
 	c, err := f.contractFor(role)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = c.SubmitTransaction(fn, args...)
-	return err
+	res, err := c.SubmitTransaction(fn, args...)
+	if err != nil {
+		return nil, unwrapGatewayErr(err)
+	}
+	if len(res) == 0 {
+		return json.RawMessage("null"), nil
+	}
+	return json.RawMessage(res), nil
 }
 
 func (f *FabricLedger) evaluate(role, fn string, args ...string) (json.RawMessage, error) {
@@ -156,7 +190,7 @@ func (f *FabricLedger) evaluate(role, fn string, args ...string) (json.RawMessag
 	}
 	res, err := c.EvaluateTransaction(fn, args...)
 	if err != nil {
-		return nil, err
+		return nil, unwrapGatewayErr(err)
 	}
 	if len(res) == 0 {
 		return json.RawMessage("null"), nil
@@ -164,48 +198,42 @@ func (f *FabricLedger) evaluate(role, fn string, args ...string) (json.RawMessag
 	return json.RawMessage(res), nil
 }
 
-func (f *FabricLedger) CreateShipment(role, id, description string, minTempC, maxTempC float64, custodian string) error {
-	return f.submit(role, "CreateShipment", id, description, ffloat(minTempC), ffloat(maxTempC), custodian)
-}
-
-func (f *FabricLedger) RecordReadingBatch(role string, b BatchArgs) (bool, error) {
-	err := f.submit(role, "RecordReadingBatch",
-		b.ShipmentID, strconv.Itoa(b.Seq), b.FromTs, b.ToTs, b.DataHash,
-		strconv.Itoa(b.Count), ffloat(b.MinTempC), ffloat(b.MaxTempC), ffloat(b.AvgTempC), b.DeviceID)
+func (f *FabricLedger) PostShipment(role, shipmentID, sensorID, description string, attributes map[string]interface{}) (json.RawMessage, error) {
+	attrs, err := json.Marshal(attributes)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	// Determine breach by reading back the shipment's allowed range.
-	breach := false
-	if raw, qerr := f.QueryShipment(b.ShipmentID); qerr == nil {
-		var sh Shipment
-		if json.Unmarshal(raw, &sh) == nil {
-			breach = b.MaxTempC > sh.MaxTempC || b.MinTempC < sh.MinTempC
-		}
+	return f.submitResult(role, "PostShipment", shipmentID, sensorID, description, string(attrs))
+}
+
+func (f *FabricLedger) GetSensorShipment(shipmentID, sensorID string) (json.RawMessage, error) {
+	return f.evaluate("user", "GetSensorShipment", shipmentID, sensorID)
+}
+
+func (f *FabricLedger) GetAllSensorShipments() (json.RawMessage, error) {
+	return f.evaluate("user", "GetAllSensorShipments")
+}
+
+func (f *FabricLedger) GetSensorShipmentHistory(shipmentID string) (json.RawMessage, error) {
+	return f.evaluate("user", "GetSensorShipmentHistory", shipmentID)
+}
+
+func (f *FabricLedger) PostStageData(role string, d StageDataArgs) (json.RawMessage, error) {
+	attrs, err := json.Marshal(d.Attributes)
+	if err != nil {
+		return nil, err
 	}
-	return breach, nil
+	readings, err := json.Marshal(d.Readings)
+	if err != nil {
+		return nil, err
+	}
+	return f.submitResult(role, "PostStageData", d.ShipmentID, d.Stage, d.SensorID, string(attrs), string(readings))
 }
 
-func (f *FabricLedger) TransferCustody(role, id, toParty string) error {
-	return f.submit(role, "TransferCustody", id, toParty)
+func (f *FabricLedger) GetStageData(shipmentID, stage string) (json.RawMessage, error) {
+	return f.evaluate("user", "GetStageData", shipmentID, stage)
 }
 
-func (f *FabricLedger) DeliverShipment(role, id string) error {
-	return f.submit(role, "DeliverShipment", id)
-}
-
-func (f *FabricLedger) QueryShipment(id string) (json.RawMessage, error) {
-	return f.evaluate("user", "QueryShipment", id)
-}
-func (f *FabricLedger) QueryAllShipments() (json.RawMessage, error) {
-	return f.evaluate("user", "QueryAllShipments")
-}
-func (f *FabricLedger) GetShipmentBatches(id string) (json.RawMessage, error) {
-	return f.evaluate("user", "GetShipmentBatches", id)
-}
-func (f *FabricLedger) GetShipmentEvents(id string) (json.RawMessage, error) {
-	return f.evaluate("user", "GetShipmentEvents", id)
-}
-func (f *FabricLedger) GetShipmentHistory(id string) (json.RawMessage, error) {
-	return f.evaluate("user", "GetShipmentHistory", id)
+func (f *FabricLedger) GetAllStageData(shipmentID string) (json.RawMessage, error) {
+	return f.evaluate("user", "GetAllStageData", shipmentID)
 }

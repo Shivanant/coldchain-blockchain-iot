@@ -1,5 +1,11 @@
 // Package ws is a minimal websocket broadcast hub for pushing live events
-// (readings, breaches, shipment updates) to connected dashboards.
+// (sensor readings, stage updates, shipment registrations) to connected
+// dashboards.
+//
+// gorilla/websocket forbids concurrent writers on one connection, and Broadcast
+// is called from many goroutines (HTTP handlers, the sensor engine). Each client
+// therefore gets a buffered send queue drained by a single writer goroutine —
+// Broadcast only ever enqueues.
 package ws
 
 import (
@@ -12,19 +18,25 @@ import (
 )
 
 type Message struct {
-	Type    string      `json:"type"` // reading | breach | shipmentUpdate | batch
+	Type    string      `json:"type"` // sensorReading | stageUpdate | shipmentPosted
 	Payload interface{} `json:"payload"`
 }
 
+// client is one connected dashboard: a connection plus its send queue.
+type client struct {
+	conn *websocket.Conn
+	send chan []byte
+}
+
 type Hub struct {
-	mu       sync.RWMutex
-	clients  map[*websocket.Conn]bool
+	mu       sync.Mutex
+	clients  map[*client]bool
 	upgrader websocket.Upgrader
 }
 
 func NewHub() *Hub {
 	return &Hub{
-		clients: make(map[*websocket.Conn]bool),
+		clients: make(map[*client]bool),
 		upgrader: websocket.Upgrader{
 			// Prototype: allow any origin. Lock this down in production.
 			CheckOrigin: func(r *http.Request) bool { return true },
@@ -39,46 +51,63 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		log.Printf("ws upgrade error: %v", err)
 		return
 	}
+	c := &client{conn: conn, send: make(chan []byte, 64)}
 	h.mu.Lock()
-	h.clients[conn] = true
+	h.clients[c] = true
 	h.mu.Unlock()
 
-	// Read loop: we don't expect client messages, but we must drain to detect close.
-	go func() {
-		defer func() {
-			h.mu.Lock()
-			delete(h.clients, conn)
-			h.mu.Unlock()
-			conn.Close()
-		}()
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
-		}
-	}()
+	go h.writeLoop(c)
+	go h.readLoop(c)
 }
 
-// Broadcast sends a message to all connected clients.
+// remove unregisters a client exactly once and closes its send queue, which in
+// turn ends its writeLoop.
+func (h *Hub) remove(c *client) {
+	h.mu.Lock()
+	if _, ok := h.clients[c]; ok {
+		delete(h.clients, c)
+		close(c.send)
+	}
+	h.mu.Unlock()
+}
+
+// writeLoop is the ONLY goroutine that writes to this client's connection.
+func (h *Hub) writeLoop(c *client) {
+	defer c.conn.Close()
+	for msg := range c.send {
+		if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+			h.remove(c)
+			for range c.send { // drain until closed so Broadcast never blocks
+			}
+			return
+		}
+	}
+}
+
+// readLoop drains client messages (none expected) to detect disconnects.
+func (h *Hub) readLoop(c *client) {
+	defer h.remove(c)
+	for {
+		if _, _, err := c.conn.ReadMessage(); err != nil {
+			return
+		}
+	}
+}
+
+// Broadcast enqueues a message for every connected client. It never writes to a
+// connection itself and never blocks: a client whose queue is full simply drops
+// this message (dashboards refetch state anyway).
 func (h *Hub) Broadcast(msgType string, payload interface{}) {
-	msg := Message{Type: msgType, Payload: payload}
-	data, err := json.Marshal(msg)
+	data, err := json.Marshal(Message{Type: msgType, Payload: payload})
 	if err != nil {
 		return
 	}
-	h.mu.RLock()
-	conns := make([]*websocket.Conn, 0, len(h.clients))
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	for c := range h.clients {
-		conns = append(conns, c)
-	}
-	h.mu.RUnlock()
-
-	for _, c := range conns {
-		if err := c.WriteMessage(websocket.TextMessage, data); err != nil {
-			h.mu.Lock()
-			delete(h.clients, c)
-			h.mu.Unlock()
-			c.Close()
+		select {
+		case c.send <- data:
+		default: // slow client: drop this message rather than block everyone
 		}
 	}
 }

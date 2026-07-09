@@ -1,81 +1,84 @@
 export type Role = "seller" | "shipper" | "user" | "developer";
 
-export interface AnchorResult {
-  filteredCount: number;
-  anchored: {
-    seq: number;
-    deviceId: string;
-    count: number;
-    dataHash: string;
-    minTempC: number;
-    maxTempC: number;
-    breach: boolean;
-  }[];
-  message: string;
-}
+// Flexible per-stage / per-shipment attributes (S1..S5 params). Kept open because
+// the exact request JSON is still being finalised by the data provider.
+export type StageAttributes = Record<string, unknown>;
 
-export interface ChainData {
-  shipment: any;
-  batches: any[];
-  events: any[];
-  history: any[];
-}
-
-export interface Shipment {
+export interface SensorShipment {
+  docType: string;
   shipmentId: string;
-  description: string;
-  minTempC: number;
-  maxTempC: number;
-  owner: string;
-  currentCustodian: string;
-  status: "CREATED" | "IN_TRANSIT" | "BREACHED" | "DELIVERED";
-  breachCount: number;
-  lastBatchSeq: number;
-  createdAt: string;
-  updatedAt: string;
+  sensorId: string;
+  description?: string;
+  attributes: StageAttributes;
+  status: "REGISTERED" | "IN_TRANSIT" | "COMPLETE";
+  currentStage?: string;
+  stageCount: number;
+  createdAt: string; // UTC / GMT (RFC3339) — convert with fmtLocal() for display
+  updatedAt: string; // UTC / GMT (RFC3339)
 }
 
-export interface ReadingBatch {
-  shipmentId: string;
-  seq: number;
-  fromTs: string;
-  toTs: string;
-  dataHash: string;
-  count: number;
-  minTempC: number;
-  maxTempC: number;
-  avgTempC: number;
-  deviceId: string;
-  breach: boolean;
-  recordedAt: string;
-}
-
-export interface ShipmentEvent {
-  shipmentId: string;
-  kind: "CREATED" | "TEMP_BREACH" | "CUSTODY_TRANSFER" | "DELIVERED";
-  detail: string;
-  actor: string;
-  txId: string;
-  timestamp: string;
-}
-
-export interface HistoryEntry {
-  txId: string;
-  timestamp: string;
-  isDelete: boolean;
-  value: Shipment | null;
-}
-
-export interface Reading {
-  id: number;
-  shipmentId: string;
-  deviceId: string;
+export interface StageReading {
+  sensorId?: string;
   tempC: number;
-  ts: string;
-  receivedAt: string;
+  humidity?: number;
+  ts: string; // UTC / GMT (RFC3339)
+}
+
+export interface StageData {
+  docType: string;
+  shipmentId: string;
+  stage: string;
+  sensorId: string;
+  attributes: StageAttributes;
+  readings?: StageReading[];
+  count?: number;
+  minTempC?: number;
+  maxTempC?: number;
+  avgTempC?: number;
+  firstTs?: string;
+  lastTs?: string;
+  createdAt: string; // UTC / GMT (RFC3339)
+  updatedAt: string; // UTC / GMT (RFC3339)
+}
+
+export interface StageSchemaEntry {
+  stage: string;
+  title: string;
+  description: string;
+  attributes: string[];
+}
+
+// One version of a shipment's on-chain state (Fabric key history).
+export interface ShipmentHistoryEntry {
+  txId: string;
+  timestamp: string; // UTC / GMT
+  isDelete: boolean;
+  value: SensorShipment | null;
+}
+
+// ---- sensor-reading engine (simulated probes → Fabric) ----
+
+export interface SensorSimConfig {
+  intervalSec: number; // 10 | 30 | 60
+  sensorId?: string;
+  stage?: string;
+  baseTempC?: number;
+  noiseC?: number;
+  baseHumidity?: number;
+}
+
+export interface SensorSimStatus {
+  shipmentId: string;
+  running: boolean;
+  config: SensorSimConfig;
+  sent: number; // readings committed on-chain
+  lastTempC?: number;
+  lastTs?: string;
+  lastError?: string;
+  startedAt?: string;
 }
 
 export interface WSMessage {
-  type: "reading" | "breach" | "offrange" | "shipmentUpdate" | "batch";
+  type: "shipmentPosted" | "stageUpdate" | "sensorReading";
   payload: any;
 }

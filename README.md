@@ -1,38 +1,39 @@
-# ColdChain — Temperature Provenance on Hyperledger Fabric
+# ColdChain — Supply-Chain Provenance on Hyperledger Fabric
 
-A prototype that proves a temperature-controlled shipment stayed within its allowed
-range, using an **ESP32 + DS18B20** probe, a **Go** backend, **Hyperledger Fabric**
-(Go chaincode), and a **Next.js** dashboard with role-based access (`seller`,
-`shipper`, `user`).
+A shipment-provenance system where shipment and per-stage sensor data is written **directly
+onto Hyperledger Fabric** (Go chaincode), served by a **Go** backend and a **Next.js**
+dashboard with role-based access (`seller`, `shipper`, `user`).
 
-Raw sensor readings are kept **off-chain** (SQLite); the backend batches them and
-anchors a **SHA-256 hash + min/max/avg stats + breach/custody/delivery events**
-on-chain. The hash makes the off-chain data tamper-evident, and breaches are recorded
-immutably and automatically by the chaincode.
+**No database.** Every write is a Fabric transaction and every read comes straight from the
+ledger — there is no off-chain store anywhere, so the blockchain is the single source of
+truth end to end (integrity by design). There is also **no mock/in-memory mode**: the backend
+always runs against a real Fabric network and fails fast at startup if it can't reach one.
 
 ```
-ESP32+DS18B20 ──HTTP──> Go backend ──┬─> SQLite (off-chain raw readings)
-   (WiFi)                            ├─> Fabric Gateway ──> peer (hash + events on-chain)
-                                     └─> WebSocket ──> Next.js dashboard (live)
+Sensor engine (10s/30s/1min) ─┐
+UI / API clients ─────────────┴─> Go backend ──Fabric Gateway──> peer (chaincode: shipments + S1–S5 stage data)
+                                      │
+                                      └──WebSocket──> Next.js dashboard (live updates)
 ```
 
-See `plan.md` for the full design rationale.
+See `plan.md` for the design rationale and `DEPLOYMENT.md` for the AWS deployment plan.
 
 ## Layout
 | Path | What |
 |------|------|
-| `chaincode/shipment/` | Go chaincode: shipments, batches, events, RBAC, history |
-| `backend/` | Go API: Fabric gateway, REST, JWT roles, SQLite, batcher, websocket |
-| `frontend/` | Next.js dashboard (login, live chart, provenance, ledger explorer) |
-| `firmware/esp32_ds18b20/` | ESP32 + DS18B20 Arduino sketch |
+| `chaincode/shipment/` | Go chaincode: shipments, stages (S1–S5), RBAC, on-chain history |
+| `backend/` | Go API: Fabric Gateway client, REST, JWT roles, websocket, sensor engine |
+| `frontend/` | Next.js dashboard (register shipments, stage timeline, live on-chain chart, sensor engine controls) |
 | `network/` | Scripts to run Fabric, enroll role identities, deploy chaincode |
+| `scripts/simulate.sh` | CLI for the sensor engine (start/stop/status) |
+| `firmware/esp32_ds18b20/` | Leftover ESP32 sketch from an earlier ingest flow — **not wired** to the current API |
 
 ## Roles
 | Login (demo) | Password | Role | Can do |
 |--------------|----------|------|--------|
-| `seller` | `seller123` | seller | create shipment, transfer custody, mark delivered |
-| `shipper` | `shipper123` | shipper | record reading batches (via device), transfer custody |
-| `auditor` | `auditor123` | user | read-only: view state, provenance, verify |
+| `seller` | `seller123` | seller | register shipments, post stage data, run the sensor engine |
+| `shipper` | `shipper123` | shipper | post stage / sensor data, run the sensor engine |
+| `auditor` | `auditor123` | user | read-only: view state, stages, provenance history |
 | `dev` | `dev123` | developer | demo super-role: passes every gate (mapped to the right Fabric identity per action) |
 
 Roles are enforced **in the chaincode** via an ABAC `role` certificate attribute.
@@ -54,31 +55,13 @@ Roles are enforced **in the chaincode** via an ABAC `role` certificate attribute
   docker ps                            # should NOT say "permission denied"
   ```
 
-Two ways to run: **mock ledger** (no Fabric, instant) or the **full stack** (real Fabric).
+The backend runs **only** against a real Hyperledger Fabric network. The setup below is
+required; the backend **fails fast** at startup if the network isn't reachable (it never
+serves fake data).
 
 ---
 
-## Quick start (mock ledger — no Fabric needed)
-Great for frontend/firmware development.
-
-```bash
-# 1. Backend (in-memory ledger)
-cd backend
-cp .env.example .env          # FABRIC_MODE=mock by default
-go run ./cmd/server           # http://localhost:8080
-
-# 2. Frontend
-cd ../frontend
-cp .env.local.example .env.local
-npm install
-npm run dev                   # http://localhost:3000
-```
-
-Log in as `seller`, create a shipment, then send readings (see "Simulating the ESP32").
-
----
-
-## Full stack (real Hyperledger Fabric)
+## Run it (Hyperledger Fabric)
 Requires Docker. Go 1.22+ and the Fabric images/binaries are installed by step 1.
 
 ```bash
@@ -104,10 +87,12 @@ cd ../frontend && npm install && npm run dev
 ```
 
 Then open **http://localhost:3000** and log in (e.g. `seller` / `seller123`).
-The backend log should show `ledger: Hyperledger Fabric` (not `MOCK`).
+The backend log should show `ledger: Hyperledger Fabric`.
 
 > Each of steps 5 and 6 runs in its own terminal and stays in the foreground.
 > Stop them with `Ctrl+C`. Make sure `go` is on your PATH (see Prerequisites).
+> If you had the network running with the previous chaincode, re-run `./setup.sh`
+> (it redeploys the chaincode; note it also resets the ledger).
 
 ---
 
@@ -116,9 +101,9 @@ Query the Fabric peer **directly** (bypasses the backend) — great for a demo:
 ```bash
 cd network
 ./verify-chain.sh            # containers + block height + all shipments (from the ledger)
-./verify-chain.sh SHP-100    # + full immutable on-chain history for one shipment
+./verify-chain.sh SHP-100    # + stage data + full immutable on-chain history for one shipment
 ```
-The **block height grows with every transaction**, and the data matches the dashboard —
+The **block height grows with every sensor reading**, and the data matches the dashboard —
 proving the backend isn't faking it.
 
 ---
@@ -136,70 +121,103 @@ proving the backend isn't faking it.
 
 ---
 
-## Simulating the ESP32 (no hardware needed)
+## Core flow: shipment + stage (S1–S5) data — straight on-chain
+Shipment and per-stage data is written **directly to the ledger**. Each write is a Fabric
+transaction; each read comes straight from the chain.
+
+**Stages (S1–S5)** come from the data provider's supply-chain flow. Each stage carries its own
+attribute set (`GET /api/onchain/stage-schema` returns the reference). The **exact request JSON
+is still being finalised**, so the stage payload is a **flexible `attributes` object** — any keys
+are accepted, and when the final JSON lands it works with no code change. **Timestamps are set
+server-side in UTC/GMT**; the UI converts them to local time only for display (`fmtLocal()` in
+`frontend/lib/api.ts`).
+
+| Stage | Meaning | Typical attributes |
+|-------|---------|--------------------|
+| S1 | Production order starts a shipment (smart-contract START) | shipmentId, prodId, location, producerId, prodStartDate, expProdEndDate, volume |
+| S2 | Produced → "ready for sale" | alerts, prodEndDate, fairTradeProof, organicProduction, sustainableMaterial |
+| S3 | Independent QC (record if ≥85%) | date, controlInstanceId, percentAchieved |
+| S4 | QR-marked & packaged | date, sustainablePackaging |
+| S5 | Shipped to retail (on time/budget/quality) | transitStartDate, expArrivalDate, receiver, origin, destination, alerts |
+
+**Chaincode:** `PostShipment`, `GetSensorShipment`, `GetAllSensorShipments`, `PostStageData`,
+`GetStageData`, `GetAllStageData`, `GetSensorShipmentHistory`.
+Re-posting the same stage **merges attributes** (new keys win) and **appends readings**. Posting a
+stage named `complete` marks the shipment `COMPLETE` (no further stage data accepted).
+
 ```bash
-# create a shipment first (as seller via the UI or:)
-TOKEN=$(curl -s -XPOST localhost:8080/api/auth/login -H 'Content-Type: application/json' \
+B=localhost:8080
+TOKEN=$(curl -s -XPOST $B/api/auth/login -H 'Content-Type: application/json' \
   -d '{"username":"seller","password":"seller123"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
-curl -s -XPOST localhost:8080/api/shipments -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"id":"SHP-001","description":"Orchid plants","minTempC":25,"maxTempC":40,"custodian":"seller"}'
+AUTH="Authorization: Bearer $TOKEN"; JSON="Content-Type: application/json"
 
-# push readings (the last one breaches the 25-40 range)
-for t in 30.1 31.5 29.8 33.0 44.2; do
-  curl -s -XPOST localhost:8080/api/readings -H 'X-Device-Token: dev-device-token' \
-    -H 'Content-Type: application/json' \
-    -d "{\"shipmentId\":\"SHP-001\",\"deviceId\":\"sim\",\"tempC\":$t}"; echo
-done
+# 1. register shipment (S1 attributes) — straight on-chain
+curl -s -XPOST $B/api/onchain/shipments -H "$AUTH" -H "$JSON" -d '{
+  "shipmentId":"SHP-900","sensorId":"SENS-1","description":"Organic coffee lot",
+  "attributes":{"prodId":"PRD-9","location":"Farm-A","producerId":"PROD-1",
+                "prodStartDate":"2026-07-01","expProdEndDate":"2026-07-20","volume":1000}}'
+
+# 2. post a stage — flat body (shipmentId + sensorId + stage in one JSON)
+curl -s -XPOST $B/api/onchain/stage-data -H "$AUTH" -H "$JSON" -d '{
+  "shipmentId":"SHP-900","sensorId":"SENS-1","stage":"S3",
+  "attributes":{"date":"2026-07-20","controlInstanceId":"QC-3","percentAchieved":92}}'
+
+# 3. read one stage / all stages / the shipment / its immutable history
+curl -s "$B/api/onchain/shipments/SHP-900/stages/S3" -H "$AUTH"
+curl -s "$B/api/onchain/shipments/SHP-900/stages"    -H "$AUTH"
+curl -s "$B/api/onchain/shipments/SHP-900?sensorId=SENS-1" -H "$AUTH"
+curl -s "$B/api/onchain/shipments/SHP-900/history"   -H "$AUTH"
 ```
-Watch the dashboard: the chart updates live, the band shows 25–40 °C, and a breach
-alert appears with an immutable `TEMP_BREACH` event on-chain.
 
----
+> Each POST is a Fabric transaction. Concurrent posts to the **same** `(shipment, stage)` can hit
+> a Fabric MVCC read-write conflict — the loser fails and should be retried. Posts to different
+> stages/shipments don't contend.
 
-## Real ESP32
-1. Wire the DS18B20: VDD→3V3, GND→GND, DATA→GPIO 4, **4.7 kΩ pull-up** between DATA and 3V3.
-2. Arduino IDE: install the `esp32` board package + `OneWire` and `DallasTemperature` libraries.
-3. Edit the CONFIG block in `firmware/esp32_ds18b20/esp32_ds18b20.ino`:
-   WiFi creds, `BACKEND_URL` (your computer's **LAN IP**, not localhost), `DEVICE_TOKEN`, `SHIPMENT_ID`.
-4. Flash. The backend and ESP32 must be on the same network (or expose the backend via a tunnel).
+## Sensor engine (mimic real probes — data goes to Fabric)
+The backend has a built-in **sensor-reading engine** that mimics physical temperature/humidity
+probes: pick an interval (**10 sec / 30 sec / 1 min**) and it generates a random reading each
+tick and **commits it to the ledger** via `PostStageData` — the exact path a real sensor
+integration would use. Readings accumulate in the shipment's current stage (or a stage you pick),
+and the dashboard chart updates live over the websocket.
 
----
+Use it from the UI (right-hand **Sensor engine** panel) or the CLI:
+```bash
+./scripts/simulate.sh SHP-900 --interval 10          # every 10s to the current stage
+./scripts/simulate.sh SHP-900 --stage S5 --base 4    # target a stage, colder base temp
+./scripts/simulate.sh --status                       # all streams
+./scripts/simulate.sh SHP-900 --stop
+```
+Config: `intervalSec` (10|30|60), `sensorId` (default: the shipment's registered sensor),
+`stage` (default: current stage), `baseTempC` (default 5), `noiseC` (default 1.5),
+`baseHumidity` (default 55). The engine refuses shipments that don't exist on-chain, stops
+itself when a shipment completes, and reports `sent` / `lastError` via the status endpoint.
 
 ## API summary
 | Method | Path | Role | Purpose |
 |--------|------|------|---------|
 | POST | `/api/auth/login` | — | get JWT |
-| POST | `/api/shipments` | seller | create shipment |
-| POST | `/api/readings` | device token | ingest a reading |
-| POST | `/api/shipments/{id}/transfer` | seller/shipper | custody handoff |
-| POST | `/api/shipments/{id}/deliver` | seller | mark delivered |
-| GET | `/api/shipments` `/{id}` | any | current on-chain state |
-| GET | `/api/shipments/{id}/history` | any | on-chain provenance |
-| GET | `/api/shipments/{id}/batches` `/events` `/readings` | any | anchored batches / events / raw readings |
-| POST | `/api/shipments/{id}/anchor-filtered` | seller/shipper/dev | **demo button**: filter off-chain readings (out-of-range) → anchor on-chain per sensor |
-| GET | `/api/shipments/{id}/chain` | any | **demo button**: everything the ledger knows, read directly from the chain |
-| WS | `/ws` | — | live readings, breaches, updates |
-
-## When does data reach the blockchain? (`ANCHOR_MODE`)
-- **`manual` (default):** sensor/sim readings go to the **server only** (off-chain SQLite).
-  Out-of-range values raise an amber *off-chain* warning in the UI. Nothing touches the
-  ledger until you press **⬆ Upload filtered data to blockchain**, which anchors only the
-  out-of-range (breach) readings — per sensor, hash + stats — and marks them as uploaded
-  so pressing it again never duplicates data.
-- **`auto`:** the old behaviour — every batch is anchored automatically as data streams.
-
-Set it in `backend/.env`. The topbar shows the active mode (`anchor: manual`).
-
-## Multiple sensors per shipment
-Each reading carries a `deviceId` (set in the firmware CONFIG block). Readings are batched
-**per sensor**, so every on-chain batch — and any breach event — is attributed to the exact
-probe that produced it. The dashboard shows a *Sensors* list and a *Sensor* column in the
-anchored-batches table. To simulate two probes, just POST readings with different `deviceId`s.
+| GET | `/api/onchain/stage-schema` | any | S1–S5 reference (expected attributes per stage) |
+| GET | `/api/onchain/shipments` | any | list every on-chain shipment |
+| POST | `/api/onchain/shipments` | seller/shipper | register shipment (`shipmentId` + `sensorId` + optional S1 `attributes`) |
+| GET | `/api/onchain/shipments/{shipmentId}?sensorId=` | any | fetch shipment (optional `sensorId` is validated) |
+| GET | `/api/onchain/shipments/{shipmentId}/history` | any | immutable on-chain version history |
+| POST | `/api/onchain/stage-data` | seller/shipper | post a stage — flat body `{shipmentId, sensorId, stage, attributes, readings?}` |
+| POST | `/api/onchain/shipments/{shipmentId}/stages/{stage}` | seller/shipper | post a stage — RESTful (`shipmentId`/`stage` in path) |
+| GET | `/api/onchain/shipments/{shipmentId}/stages/{stage}` | any | fetch one stage's data |
+| GET | `/api/onchain/shipments/{shipmentId}/stages` | any | fetch all stages |
+| GET | `/api/onchain/sensor-sim/status` | any | sensor engine: status of all streams |
+| POST | `/api/onchain/sensor-sim/{shipmentId}/start` | seller/shipper | sensor engine: start/reconfigure (10s/30s/60s) |
+| POST | `/api/onchain/sensor-sim/{shipmentId}/stop` | seller/shipper | sensor engine: stop |
+| WS | `/ws` | — | live pushes: `sensorReading`, `stageUpdate`, `shipmentPosted` |
 
 ## Notes & limitations (prototype)
-- **Oracle gap:** the chain proves data wasn't altered *after* recording, not that the
-  sensor was honest. Production should sign readings at the edge (secure element).
-- The backend is the custodian of the three Fabric identities; a production system would
-  use per-user wallets / client-side signing.
-- `FABRIC_MODE=mock` is a development convenience, not a blockchain.
+- **Oracle gap:** the chain proves data wasn't altered *after* recording, not that the source
+  was honest. Production should sign data at the edge (secure element / signed device payloads).
+- The backend is the custodian of the three Fabric identities; a production system would use
+  per-user wallets / client-side signing.
+- **Everything is on-chain** — there is no mock ledger and no database; the backend requires a
+  running Fabric network to start.
+- Readings accumulate in one `(shipment, stage)` state value that is rewritten per post — fine at
+  10–60s demo rates, but a long-running stream grows the value unboundedly; production would
+  shard readings across keys (e.g. per batch) or archive completed stages.
+- Replace the demo logins and `JWT_SECRET` before any real use.

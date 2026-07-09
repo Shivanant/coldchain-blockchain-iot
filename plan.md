@@ -1,5 +1,12 @@
 # Implementation Plan — Cold-Chain Provenance on Hyperledger Fabric
 
+> ⚠️ **HISTORICAL DOCUMENT — the architecture has since changed.** The SQLite off-chain
+> store, batcher, ESP32 ingest endpoint and hash-anchoring flow described below were
+> **removed**. The system is now fully on-chain: shipments + per-stage (S1–S5) data are
+> written directly to Fabric (no database, no mock mode), and a built-in sensor engine
+> streams simulated readings on-chain at 10s/30s/60s intervals. See `README.md` for the
+> current architecture and `DEPLOYMENT.md` for the AWS plan.
+
 **Stack:** Go backend · Go chaincode · Next.js frontend · **real Fabric network** · roles: `seller`, `shipper`, `user` · ESP32 + DS18B20.
 
 **Location:** `/home2/shiva/coldchain-blockchain/`
@@ -17,7 +24,7 @@ The prototype is built and **verified against a real Hyperledger Fabric network*
 | 0 Prereqs | ✅ | Go on PATH; Fabric 2.5.10 binaries + images + samples installed; Docker socket access |
 | 1 Chaincode (Go) | ✅ | builds/vets/vendored; deployed to channel `coldchain` (Org1+Org2 approved) |
 | 2 Network | ✅ | orderer + 2 peers + 3 CAs up; chaincode committed; 3 role identities enrolled w/ `role` attr |
-| 3 Backend (Go) | ✅ | gateway client, REST, JWT+RBAC, SQLite, batcher, websocket — runs in mock & fabric mode |
+| 3 Backend (Go) | ✅ | gateway client, REST, JWT+RBAC, SQLite, batcher, websocket — always on real Fabric (no mock) |
 | 4 Frontend (Next.js) | ✅ | `next build` passes; login, live chart, provenance, ledger explorer, role-aware UI |
 | 5 Firmware (ESP32) | ✅ | DS18B20 sketch ready to flash |
 | 6 End-to-end | ✅ | create→ingest→batch hash→breach→BREACHED on real ledger; RBAC 403; on-chain history via `GetHistoryForKey` |

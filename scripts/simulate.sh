@@ -1,51 +1,59 @@
 #!/usr/bin/env bash
-# Fake sensor-data generator (standalone; same effect as the UI Simulation panel).
+# Drive the sensor-reading engine from the CLI (same effect as the UI panel).
+# Every generated reading is committed to the Fabric ledger — no off-chain buffer.
 #
-#   ./simulate.sh SHP-100                      # stream in-range data every 2s
-#   ./simulate.sh SHP-100 --interval 1         # every 1s
-#   ./simulate.sh SHP-100 --base 38 --noise 3  # hotter + noisier (occasional breach)
-#   ./simulate.sh SHP-100 --spike 45 3         # inject 3 breach readings and exit
-#
-# Talks to the backend ingest API exactly like the ESP32 does.
+#   ./simulate.sh SHP-100                          # stream every 30s to the current stage
+#   ./simulate.sh SHP-100 --interval 10            # every 10s (allowed: 10 | 30 | 60)
+#   ./simulate.sh SHP-100 --stage S3 --base 4 --noise 1
+#   ./simulate.sh SHP-100 --stop                   # stop the stream
+#   ./simulate.sh --status                         # status of all streams
 set -euo pipefail
 
 API="${API:-http://localhost:8080}"
-TOKEN="${DEVICE_TOKEN:-dev-device-token}"
-DEVICE="${DEVICE_ID:-sim-script-1}"
+USERNAME="${CC_USER:-shipper}"
+PASSWORD="${CC_PASS:-shipper123}"
+
+login() {
+  curl -s -XPOST "$API/api/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$USERNAME\",\"password\":\"$PASSWORD\"}" |
+    sed -E 's/.*"token":"([^"]+)".*/\1/'
+}
+
+TOKEN=$(login)
+[[ -z "$TOKEN" ]] && { echo "login failed — is the backend running?"; exit 1; }
+AUTH="Authorization: Bearer $TOKEN"
+
+if [[ "${1:-}" == "--status" ]]; then
+  curl -s "$API/api/onchain/sensor-sim/status" -H "$AUTH" | python3 -m json.tool
+  exit 0
+fi
 
 SHIPMENT="${1:-}"
-[[ -z "$SHIPMENT" ]] && { echo "usage: $0 <shipmentId> [--interval s] [--base C] [--noise C] [--spike tempC count]"; exit 1; }
+[[ -z "$SHIPMENT" ]] && { echo "usage: $0 <shipmentId> [--interval 10|30|60] [--stage S1..S5] [--base C] [--noise C] [--stop] | --status"; exit 1; }
 shift
 
-INTERVAL=2; BASE=32; NOISE=1.5; SPIKE=""; SPIKE_N=3
+INTERVAL=30; STAGE=""; BASE=5; NOISE=1.5; STOP=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --interval) INTERVAL="$2"; shift 2;;
+    --stage)    STAGE="$2"; shift 2;;
     --base)     BASE="$2"; shift 2;;
     --noise)    NOISE="$2"; shift 2;;
-    --spike)    SPIKE="$2"; SPIKE_N="${3:-3}"; shift 3;;
+    --stop)     STOP=1; shift;;
     *) echo "unknown arg $1"; exit 1;;
   esac
 done
 
-send() { # send <tempC>
-  curl -s -o /dev/null -w "%{http_code}" -XPOST "$API/api/readings" \
-    -H "X-Device-Token: $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"shipmentId\":\"$SHIPMENT\",\"deviceId\":\"$DEVICE\",\"tempC\":$1}"
-}
-
-if [[ -n "$SPIKE" ]]; then
-  echo "Injecting $SPIKE_N breach reading(s) @ ${SPIKE}C into $SHIPMENT"
-  for _ in $(seq 1 "$SPIKE_N"); do
-    code=$(send "$SPIKE"); echo "  -> HTTP $code  temp=${SPIKE}"
-  done
+if [[ -n "$STOP" ]]; then
+  curl -s -XPOST "$API/api/onchain/sensor-sim/$SHIPMENT/stop" -H "$AUTH" | python3 -m json.tool
   exit 0
 fi
 
-echo "Streaming fake data to $SHIPMENT every ${INTERVAL}s (base=${BASE}C noise=±${NOISE}C). Ctrl+C to stop."
-while true; do
-  T=$(awk -v b="$BASE" -v n="$NOISE" 'BEGIN{srand(); printf "%.1f", b + (rand()*2-1)*n}')
-  code=$(send "$T")
-  echo "$(date +%T)  temp=${T}C  -> HTTP $code"
-  sleep "$INTERVAL"
-done
+BODY="{\"intervalSec\":$INTERVAL,\"baseTempC\":$BASE,\"noiseC\":$NOISE"
+[[ -n "$STAGE" ]] && BODY="$BODY,\"stage\":\"$STAGE\""
+BODY="$BODY}"
+
+echo "Starting sensor engine for $SHIPMENT (every ${INTERVAL}s, base=${BASE}C ±${NOISE}C${STAGE:+, stage $STAGE})"
+curl -s -XPOST "$API/api/onchain/sensor-sim/$SHIPMENT/start" -H "$AUTH" \
+  -H 'Content-Type: application/json' -d "$BODY" | python3 -m json.tool
+echo "Every reading is committed on-chain. Stop with: $0 $SHIPMENT --stop"

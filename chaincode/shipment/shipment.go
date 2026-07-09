@@ -1,19 +1,18 @@
-// Package main implements the "shipment" chaincode for cold-chain provenance.
+// Package main implements the "shipment" chaincode: supply-chain provenance for
+// shipments and their per-stage (S1..S5) sensor data, written DIRECTLY on-chain —
+// there is no off-chain database anywhere in the flow, so the ledger is the single
+// source of truth end to end.
 //
 // Roles (carried as an ABAC certificate attribute "role"):
-//   seller  - creates shipments, sets the allowed temperature range, marks delivered
-//   shipper - records sensor reading batches, transfers custody
-//   user    - read-only: query state, provenance history
 //
-// Raw sensor readings are NOT stored on-chain. The backend keeps them off-chain and
-// commits only a cryptographic hash of each batch plus min/max/avg stats and any
-// breach/custody/delivery events. The hash makes the off-chain data tamper-evident.
+//	seller  - registers shipments, posts stage data
+//	shipper - posts stage / sensor data
+//	user    - read-only: query state, stages, provenance history
 package main
 
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/hyperledger/fabric-contract-api-go/contractapi"
@@ -30,67 +29,77 @@ const (
 // ---- Object types (composite-key namespaces) -------------------------------
 
 const (
-	objShipment = "shipment"
-	objBatch    = "batch"
-	objEvent    = "event"
+	objSensorShipment = "sensorShipment"
+	objStageData      = "stageData"
 )
 
 // ---- Domain types ----------------------------------------------------------
 
-// Shipment is the current on-chain state of a shipment. Its history (via
-// GetHistoryForKey) is the provenance trail of custody and status changes.
-type Shipment struct {
-	DocType          string  `json:"docType"`
-	ShipmentID       string  `json:"shipmentId"`
-	Description      string  `json:"description"`
-	MinTempC         float64 `json:"minTempC"`
-	MaxTempC         float64 `json:"maxTempC"`
-	Owner            string  `json:"owner"`            // seller identity that created it
-	CurrentCustodian string  `json:"currentCustodian"` // org/role currently holding the goods
-	Status           string  `json:"status"`           // CREATED | IN_TRANSIT | BREACHED | DELIVERED
-	BreachCount      int      `json:"breachCount"`
-	LastBatchSeq     int      `json:"lastBatchSeq"`
-	CreatedAt        string  `json:"createdAt"`
-	UpdatedAt        string  `json:"updatedAt"`
+// SensorShipment is a shipment registered on-chain and bound to a sensor.
+// Attributes carries the free-form S1 params (prodId, location, producerId,
+// prodStartDate, expProdEndDate, volume, ...) — kept flexible because the exact
+// request JSON is still being finalised by the data provider.
+type SensorShipment struct {
+	DocType      string                 `json:"docType"`
+	ShipmentID   string                 `json:"shipmentId"`
+	SensorID     string                 `json:"sensorId"`
+	Description  string                 `json:"description,omitempty" metadata:",optional"`
+	Attributes   map[string]interface{} `json:"attributes"` // S1 params (flexible)
+	Status       string                 `json:"status"`     // REGISTERED | IN_TRANSIT | COMPLETE
+	CurrentStage string                 `json:"currentStage,omitempty" metadata:",optional"`
+	StageCount   int                    `json:"stageCount"` // number of distinct stages with data
+	CreatedAt    string                 `json:"createdAt"`  // UTC / GMT (RFC3339), server-set
+	UpdatedAt    string                 `json:"updatedAt"`  // UTC / GMT (RFC3339), server-set
 }
 
-// ReadingBatch anchors a batch of off-chain sensor readings.
-type ReadingBatch struct {
-	DocType    string  `json:"docType"`
-	ShipmentID string  `json:"shipmentId"`
-	Seq        int     `json:"seq"`
-	FromTs     string  `json:"fromTs"`
-	ToTs       string  `json:"toTs"`
-	DataHash   string  `json:"dataHash"` // SHA-256 of the off-chain raw readings
-	Count      int     `json:"count"`
-	MinTempC   float64 `json:"minTempC"`
-	MaxTempC   float64 `json:"maxTempC"`
-	AvgTempC   float64 `json:"avgTempC"`
-	DeviceID   string  `json:"deviceId"`
-	Breach     bool    `json:"breach"`
-	RecordedAt string  `json:"recordedAt"`
+// StageReading is one raw sensor sample recorded within a stage (e.g. from a
+// temperature/humidity probe).
+type StageReading struct {
+	SensorID string  `json:"sensorId,omitempty" metadata:",optional"`
+	TempC    float64 `json:"tempC"`
+	Humidity float64 `json:"humidity,omitempty" metadata:",optional"`
+	Ts       string  `json:"ts"`
 }
 
-// Event is an immutable provenance event (breach / custody transfer / delivery).
-type Event struct {
-	DocType    string `json:"docType"`
-	ShipmentID string `json:"shipmentId"`
-	Kind       string `json:"kind"` // TEMP_BREACH | CUSTODY_TRANSFER | DELIVERED | CREATED
-	Detail     string `json:"detail"`
-	Actor      string `json:"actor"`
-	TxID       string `json:"txId"`
-	Timestamp  string `json:"timestamp"`
+// StageData is the on-chain record for one (shipment, stage). Attributes holds the
+// stage-specific params (S1..S5 from the supply-chain flow); Readings holds raw
+// sensor samples. Re-posting the same stage MERGES attributes (new keys win) and
+// APPENDS readings. Timestamps are server-set in UTC/GMT.
+type StageData struct {
+	DocType    string                 `json:"docType"`
+	ShipmentID string                 `json:"shipmentId"`
+	Stage      string                 `json:"stage"`
+	SensorID   string                 `json:"sensorId"`
+	Attributes map[string]interface{} `json:"attributes"`                              // per-stage params (S1..S5)
+	Readings   []StageReading         `json:"readings,omitempty" metadata:",optional"` // raw sensor samples
+	Count      int                    `json:"count,omitempty" metadata:",optional"`
+	MinTempC   float64                `json:"minTempC,omitempty" metadata:",optional"`
+	MaxTempC   float64                `json:"maxTempC,omitempty" metadata:",optional"`
+	AvgTempC   float64                `json:"avgTempC,omitempty" metadata:",optional"`
+	FirstTs    string                 `json:"firstTs,omitempty" metadata:",optional"`
+	LastTs     string                 `json:"lastTs,omitempty" metadata:",optional"`
+	CreatedAt  string                 `json:"createdAt"` // UTC / GMT (RFC3339), server-set
+	UpdatedAt  string                 `json:"updatedAt"` // UTC / GMT (RFC3339), server-set
 }
 
-// SmartContract provides functions for managing shipments.
+// HistoryEntry is one version of a shipment's state from the ledger history —
+// the immutable provenance trail Fabric keeps for every key.
+type HistoryEntry struct {
+	TxID      string          `json:"txId"`
+	Timestamp string          `json:"timestamp"`
+	IsDelete  bool            `json:"isDelete"`
+	Value     *SensorShipment `json:"value" metadata:",optional"`
+}
+
+// SmartContract provides functions for managing shipments and stage data.
 type SmartContract struct {
 	contractapi.Contract
 }
 
 // ---- Helpers ---------------------------------------------------------------
 
-// txTime returns the deterministic transaction timestamp. NEVER use time.Now()
-// in chaincode: every endorsing peer must compute identical state.
+// txTime returns the deterministic transaction timestamp in UTC/GMT. NEVER use
+// time.Now() in chaincode: every endorsing peer must compute identical state.
 func txTime(ctx contractapi.TransactionContextInterface) string {
 	ts, err := ctx.GetStub().GetTxTimestamp()
 	if err != nil {
@@ -125,12 +134,12 @@ func requireRole(ctx contractapi.TransactionContextInterface, allowed ...string)
 	return "", fmt.Errorf("access denied: role %q is not permitted (need one of %v)", role, allowed)
 }
 
-func (s *SmartContract) shipmentKey(ctx contractapi.TransactionContextInterface, id string) (string, error) {
-	return ctx.GetStub().CreateCompositeKey(objShipment, []string{id})
+func (s *SmartContract) sensorShipmentKey(ctx contractapi.TransactionContextInterface, id string) (string, error) {
+	return ctx.GetStub().CreateCompositeKey(objSensorShipment, []string{id})
 }
 
-func (s *SmartContract) getShipment(ctx contractapi.TransactionContextInterface, id string) (*Shipment, string, error) {
-	key, err := s.shipmentKey(ctx, id)
+func (s *SmartContract) getSensorShipment(ctx contractapi.TransactionContextInterface, id string) (*SensorShipment, string, error) {
+	key, err := s.sensorShipmentKey(ctx, id)
 	if err != nil {
 		return nil, "", err
 	}
@@ -141,304 +150,316 @@ func (s *SmartContract) getShipment(ctx contractapi.TransactionContextInterface,
 	if data == nil {
 		return nil, "", fmt.Errorf("shipment %s does not exist", id)
 	}
-	var sh Shipment
-	if err := json.Unmarshal(data, &sh); err != nil {
+	var ss SensorShipment
+	if err := json.Unmarshal(data, &ss); err != nil {
 		return nil, "", err
 	}
-	return &sh, key, nil
+	return &ss, key, nil
 }
 
-func (s *SmartContract) putShipment(ctx contractapi.TransactionContextInterface, key string, sh *Shipment) error {
-	sh.UpdatedAt = txTime(ctx)
-	b, err := json.Marshal(sh)
-	if err != nil {
-		return err
+// parseAttrs decodes an optional JSON object of stage/shipment attributes. An
+// empty/null string yields an empty (non-nil) map so state never marshals to null.
+func parseAttrs(js string) (map[string]interface{}, error) {
+	attrs := map[string]interface{}{}
+	if js != "" && js != "null" {
+		if err := json.Unmarshal([]byte(js), &attrs); err != nil {
+			return nil, fmt.Errorf("invalid attributes payload: %w", err)
+		}
 	}
-	return ctx.GetStub().PutState(key, b)
+	return attrs, nil
 }
 
-// recordEvent writes an immutable provenance event keyed by (shipmentId, txID).
-func (s *SmartContract) recordEvent(ctx contractapi.TransactionContextInterface, id, kind, detail, actor string) error {
-	txID := ctx.GetStub().GetTxID()
-	key, err := ctx.GetStub().CreateCompositeKey(objEvent, []string{id, txID})
-	if err != nil {
-		return err
+// mergeAttrs copies src over dst (new keys win) and returns a non-nil map.
+func mergeAttrs(dst, src map[string]interface{}) map[string]interface{} {
+	if dst == nil {
+		dst = map[string]interface{}{}
 	}
-	ev := Event{
-		DocType:    objEvent,
-		ShipmentID: id,
-		Kind:       kind,
-		Detail:     detail,
-		Actor:      actor,
-		TxID:       txID,
-		Timestamp:  txTime(ctx),
+	for k, v := range src {
+		dst[k] = v
 	}
-	b, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	return ctx.GetStub().PutState(key, b)
+	return dst
 }
 
-// ---- Transactions ----------------------------------------------------------
-
-// CreateShipment registers a new shipment with its allowed temperature range. (seller only)
-func (s *SmartContract) CreateShipment(ctx contractapi.TransactionContextInterface,
-	id, description string, minTempC, maxTempC float64, custodian string) error {
-
-	role, err := requireRole(ctx, RoleSeller)
-	if err != nil {
-		return err
+// recomputeStageStats refreshes count/min/max/avg/first/last over all readings.
+func recomputeStageStats(sd *StageData) {
+	sd.Count = len(sd.Readings)
+	if sd.Count == 0 {
+		sd.MinTempC, sd.MaxTempC, sd.AvgTempC = 0, 0, 0
+		sd.FirstTs, sd.LastTs = "", ""
+		return
 	}
-	if minTempC >= maxTempC {
-		return fmt.Errorf("invalid range: minTempC (%.2f) must be < maxTempC (%.2f)", minTempC, maxTempC)
+	min, max, sum := sd.Readings[0].TempC, sd.Readings[0].TempC, 0.0
+	for _, rd := range sd.Readings {
+		if rd.TempC < min {
+			min = rd.TempC
+		}
+		if rd.TempC > max {
+			max = rd.TempC
+		}
+		sum += rd.TempC
+	}
+	sd.MinTempC = min
+	sd.MaxTempC = max
+	sd.AvgTempC = sum / float64(sd.Count)
+	sd.FirstTs = sd.Readings[0].Ts
+	sd.LastTs = sd.Readings[sd.Count-1].Ts
+}
+
+// ---- Transactions ------------------------------------------------------------
+
+// PostShipment registers a shipment bound to a sensor DIRECTLY on-chain.
+// attributesJSON is an optional JSON object of S1 params (prodId, location,
+// volume, ...). (seller or shipper)
+func (s *SmartContract) PostShipment(ctx contractapi.TransactionContextInterface,
+	shipmentID, sensorID, description, attributesJSON string) (*SensorShipment, error) {
+
+	if _, err := requireRole(ctx, RoleSeller, RoleShipper); err != nil {
+		return nil, err
+	}
+	if shipmentID == "" {
+		return nil, fmt.Errorf("shipmentId is required")
+	}
+	if sensorID == "" {
+		return nil, fmt.Errorf("sensorId is required")
+	}
+	attrs, err := parseAttrs(attributesJSON)
+	if err != nil {
+		return nil, err
 	}
 
-	key, err := s.shipmentKey(ctx, id)
+	key, err := s.sensorShipmentKey(ctx, shipmentID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	existing, err := ctx.GetStub().GetState(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if existing != nil {
-		return fmt.Errorf("shipment %s already exists", id)
+		return nil, fmt.Errorf("shipment %s already exists", shipmentID)
 	}
 
 	now := txTime(ctx)
-	owner, _ := ctx.GetClientIdentity().GetID()
-	sh := &Shipment{
-		DocType:          objShipment,
-		ShipmentID:       id,
-		Description:      description,
-		MinTempC:         minTempC,
-		MaxTempC:         maxTempC,
-		Owner:            owner,
-		CurrentCustodian: custodian,
-		Status:           "CREATED",
-		BreachCount:      0,
-		LastBatchSeq:     0,
-		CreatedAt:        now,
-		UpdatedAt:        now,
+	ss := &SensorShipment{
+		DocType:     objSensorShipment,
+		ShipmentID:  shipmentID,
+		SensorID:    sensorID,
+		Description: description,
+		Attributes:  attrs,
+		Status:      "REGISTERED",
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
-	if err := s.putShipment(ctx, key, sh); err != nil {
-		return err
+	b, err := json.Marshal(ss)
+	if err != nil {
+		return nil, err
 	}
-	return s.recordEvent(ctx, id, "CREATED", "shipment created by "+role, role)
+	if err := ctx.GetStub().PutState(key, b); err != nil {
+		return nil, err
+	}
+	return ss, nil
 }
 
-// RecordReadingBatch anchors a batch hash + stats and auto-flags a temperature breach. (shipper only)
-func (s *SmartContract) RecordReadingBatch(ctx contractapi.TransactionContextInterface,
-	id string, seq int, fromTs, toTs, dataHash string,
-	count int, minTempC, maxTempC, avgTempC float64, deviceID string) error {
+// PostStageData records a supply-chain stage for a shipment DIRECTLY on-chain.
+// Stages are the S1..S5 states of the flow (but any stage name is accepted, since
+// the request JSON is still being finalised). attributesJSON holds the stage's
+// params; readingsJSON holds raw sensor samples. Re-posting a stage MERGES
+// attributes and APPENDS readings. The timestamp is set here, server-side, in
+// UTC/GMT. (seller or shipper)
+func (s *SmartContract) PostStageData(ctx contractapi.TransactionContextInterface,
+	shipmentID, stage, sensorID, attributesJSON, readingsJSON string) (*StageData, error) {
 
-	role, err := requireRole(ctx, RoleShipper)
+	if _, err := requireRole(ctx, RoleSeller, RoleShipper); err != nil {
+		return nil, err
+	}
+	if stage == "" {
+		return nil, fmt.Errorf("stage is required")
+	}
+
+	ss, ssKey, err := s.getSensorShipment(ctx, shipmentID)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if ss.Status == "COMPLETE" {
+		return nil, fmt.Errorf("shipment %s is already complete; cannot post more stage data", shipmentID)
+	}
+	if sensorID == "" {
+		sensorID = ss.SensorID
 	}
 
-	sh, shKey, err := s.getShipment(ctx, id)
+	attrs, err := parseAttrs(attributesJSON)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if sh.Status == "DELIVERED" {
-		return fmt.Errorf("shipment %s already delivered; cannot record readings", id)
-	}
-
-	breach := maxTempC > sh.MaxTempC || minTempC < sh.MinTempC
-
-	batch := ReadingBatch{
-		DocType:    objBatch,
-		ShipmentID: id,
-		Seq:        seq,
-		FromTs:     fromTs,
-		ToTs:       toTs,
-		DataHash:   dataHash,
-		Count:      count,
-		MinTempC:   minTempC,
-		MaxTempC:   maxTempC,
-		AvgTempC:   avgTempC,
-		DeviceID:   deviceID,
-		Breach:     breach,
-		RecordedAt: txTime(ctx),
-	}
-	batchKey, err := ctx.GetStub().CreateCompositeKey(objBatch, []string{id, strconv.Itoa(seq)})
-	if err != nil {
-		return err
-	}
-	bb, err := json.Marshal(batch)
-	if err != nil {
-		return err
-	}
-	if err := ctx.GetStub().PutState(batchKey, bb); err != nil {
-		return err
-	}
-
-	if sh.Status == "CREATED" {
-		sh.Status = "IN_TRANSIT"
-	}
-	sh.LastBatchSeq = seq
-
-	if breach {
-		sh.BreachCount++
-		sh.Status = "BREACHED"
-		detail := fmt.Sprintf("allowed [%.1f,%.1f]C violated: batch min=%.1f max=%.1f (device %s)",
-			sh.MinTempC, sh.MaxTempC, minTempC, maxTempC, deviceID)
-		if err := s.recordEvent(ctx, id, "TEMP_BREACH", detail, role); err != nil {
-			return err
+	var readings []StageReading
+	if readingsJSON != "" && readingsJSON != "null" {
+		if err := json.Unmarshal([]byte(readingsJSON), &readings); err != nil {
+			return nil, fmt.Errorf("invalid readings payload: %w", err)
 		}
-		// Emit a chaincode event so off-chain listeners can alert / trigger insurance.
-		payload, _ := json.Marshal(map[string]interface{}{
-			"shipmentId": id, "seq": seq, "minTempC": minTempC, "maxTempC": maxTempC, "detail": detail,
-		})
-		_ = ctx.GetStub().SetEvent("TempBreach", payload)
+	}
+	now := txTime(ctx)
+	for i := range readings {
+		if readings[i].SensorID == "" {
+			readings[i].SensorID = sensorID
+		}
+		if readings[i].Ts == "" {
+			readings[i].Ts = now // deterministic tx timestamp; never time.Now() in chaincode
+		}
 	}
 
-	return s.putShipment(ctx, shKey, sh)
+	key, err := ctx.GetStub().CreateCompositeKey(objStageData, []string{shipmentID, stage})
+	if err != nil {
+		return nil, err
+	}
+	existing, err := ctx.GetStub().GetState(key)
+	if err != nil {
+		return nil, err
+	}
+	newStage := existing == nil
+
+	var sd StageData
+	if newStage {
+		sd = StageData{DocType: objStageData, ShipmentID: shipmentID, Stage: stage, SensorID: sensorID, CreatedAt: now}
+	} else if err := json.Unmarshal(existing, &sd); err != nil {
+		return nil, err
+	}
+	sd.Attributes = mergeAttrs(sd.Attributes, attrs)
+	sd.Readings = append(sd.Readings, readings...)
+	recomputeStageStats(&sd)
+	sd.UpdatedAt = now
+
+	b, err := json.Marshal(&sd)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.GetStub().PutState(key, b); err != nil {
+		return nil, err
+	}
+
+	// Advance the shipment summary. Only write it back when something actually
+	// changes, to avoid needless writes (and MVCC contention) on repeated posts
+	// to the same stage.
+	changed := false
+	if newStage {
+		ss.StageCount++
+		changed = true
+	}
+	if ss.CurrentStage != stage {
+		ss.CurrentStage = stage
+		changed = true
+		if stage == "complete" {
+			ss.Status = "COMPLETE"
+		} else if ss.Status == "REGISTERED" {
+			ss.Status = "IN_TRANSIT"
+		}
+	}
+	if changed {
+		ss.UpdatedAt = now
+		nb, err := json.Marshal(ss)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.GetStub().PutState(ssKey, nb); err != nil {
+			return nil, err
+		}
+	}
+	return &sd, nil
 }
 
-// TransferCustody records a custody handoff between parties. (seller or shipper)
-func (s *SmartContract) TransferCustody(ctx contractapi.TransactionContextInterface, id, toParty string) error {
-	role, err := requireRole(ctx, RoleSeller, RoleShipper)
+// ---- Queries (any role) ------------------------------------------------------
+
+// GetSensorShipment returns an on-chain shipment. If sensorID is non-empty it
+// must match the sensor the shipment was registered with.
+func (s *SmartContract) GetSensorShipment(ctx contractapi.TransactionContextInterface,
+	shipmentID, sensorID string) (*SensorShipment, error) {
+
+	ss, _, err := s.getSensorShipment(ctx, shipmentID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	sh, shKey, err := s.getShipment(ctx, id)
-	if err != nil {
-		return err
+	if sensorID != "" && ss.SensorID != sensorID {
+		return nil, fmt.Errorf("sensor %s is not registered for shipment %s (registered sensor: %s)",
+			sensorID, shipmentID, ss.SensorID)
 	}
-	if sh.Status == "DELIVERED" {
-		return fmt.Errorf("shipment %s already delivered", id)
-	}
-	from := sh.CurrentCustodian
-	sh.CurrentCustodian = toParty
-	if sh.Status == "CREATED" {
-		sh.Status = "IN_TRANSIT"
-	}
-	if err := s.putShipment(ctx, shKey, sh); err != nil {
-		return err
-	}
-	return s.recordEvent(ctx, id, "CUSTODY_TRANSFER", from+" -> "+toParty, role)
+	return ss, nil
 }
 
-// DeliverShipment marks a shipment as delivered. (seller only)
-func (s *SmartContract) DeliverShipment(ctx contractapi.TransactionContextInterface, id string) error {
-	role, err := requireRole(ctx, RoleSeller)
-	if err != nil {
-		return err
-	}
-	sh, shKey, err := s.getShipment(ctx, id)
-	if err != nil {
-		return err
-	}
-	if sh.Status == "DELIVERED" {
-		return fmt.Errorf("shipment %s already delivered", id)
-	}
-	deliveredWithBreach := sh.BreachCount > 0
-	if deliveredWithBreach {
-		sh.Status = "DELIVERED" // delivered, but breach history is permanent on-chain
-	} else {
-		sh.Status = "DELIVERED"
-	}
-	if err := s.putShipment(ctx, shKey, sh); err != nil {
-		return err
-	}
-	detail := "delivered"
-	if deliveredWithBreach {
-		detail = fmt.Sprintf("delivered with %d temperature breach(es) on record", sh.BreachCount)
-	}
-	return s.recordEvent(ctx, id, "DELIVERED", detail, role)
-}
-
-// ---- Queries (any role) ----------------------------------------------------
-
-// QueryShipment returns the current state of a shipment.
-func (s *SmartContract) QueryShipment(ctx contractapi.TransactionContextInterface, id string) (*Shipment, error) {
-	sh, _, err := s.getShipment(ctx, id)
-	return sh, err
-}
-
-// QueryAllShipments returns every shipment's current state.
-func (s *SmartContract) QueryAllShipments(ctx contractapi.TransactionContextInterface) ([]*Shipment, error) {
-	iter, err := ctx.GetStub().GetStateByPartialCompositeKey(objShipment, []string{})
+// GetAllSensorShipments returns every registered shipment's current state.
+func (s *SmartContract) GetAllSensorShipments(ctx contractapi.TransactionContextInterface) ([]*SensorShipment, error) {
+	iter, err := ctx.GetStub().GetStateByPartialCompositeKey(objSensorShipment, []string{})
 	if err != nil {
 		return nil, err
 	}
 	defer iter.Close()
 
-	var out []*Shipment
+	out := []*SensorShipment{}
 	for iter.HasNext() {
 		kv, err := iter.Next()
 		if err != nil {
 			return nil, err
 		}
-		var sh Shipment
-		if err := json.Unmarshal(kv.Value, &sh); err != nil {
+		var ss SensorShipment
+		if err := json.Unmarshal(kv.Value, &ss); err != nil {
 			return nil, err
 		}
-		out = append(out, &sh)
+		out = append(out, &ss)
 	}
 	return out, nil
 }
 
-// GetShipmentBatches returns all reading batches anchored for a shipment.
-func (s *SmartContract) GetShipmentBatches(ctx contractapi.TransactionContextInterface, id string) ([]*ReadingBatch, error) {
-	iter, err := ctx.GetStub().GetStateByPartialCompositeKey(objBatch, []string{id})
+// GetStageData returns the accumulated sensor data for one stage of a shipment.
+func (s *SmartContract) GetStageData(ctx contractapi.TransactionContextInterface,
+	shipmentID, stage string) (*StageData, error) {
+
+	key, err := ctx.GetStub().CreateCompositeKey(objStageData, []string{shipmentID, stage})
+	if err != nil {
+		return nil, err
+	}
+	data, err := ctx.GetStub().GetState(key)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, fmt.Errorf("no stage data for shipment %s stage %s", shipmentID, stage)
+	}
+	var sd StageData
+	if err := json.Unmarshal(data, &sd); err != nil {
+		return nil, err
+	}
+	return &sd, nil
+}
+
+// GetAllStageData returns every stage's data for a shipment, ordered by stage key.
+func (s *SmartContract) GetAllStageData(ctx contractapi.TransactionContextInterface,
+	shipmentID string) ([]*StageData, error) {
+
+	iter, err := ctx.GetStub().GetStateByPartialCompositeKey(objStageData, []string{shipmentID})
 	if err != nil {
 		return nil, err
 	}
 	defer iter.Close()
 
-	var out []*ReadingBatch
+	out := []*StageData{}
 	for iter.HasNext() {
 		kv, err := iter.Next()
 		if err != nil {
 			return nil, err
 		}
-		var b ReadingBatch
-		if err := json.Unmarshal(kv.Value, &b); err != nil {
+		var sd StageData
+		if err := json.Unmarshal(kv.Value, &sd); err != nil {
 			return nil, err
 		}
-		out = append(out, &b)
+		out = append(out, &sd)
 	}
 	return out, nil
 }
 
-// GetShipmentEvents returns all provenance events for a shipment.
-func (s *SmartContract) GetShipmentEvents(ctx contractapi.TransactionContextInterface, id string) ([]*Event, error) {
-	iter, err := ctx.GetStub().GetStateByPartialCompositeKey(objEvent, []string{id})
-	if err != nil {
-		return nil, err
-	}
-	defer iter.Close()
+// GetSensorShipmentHistory returns the full version history of a shipment's state
+// straight from the ledger — the immutable provenance trail.
+func (s *SmartContract) GetSensorShipmentHistory(ctx contractapi.TransactionContextInterface,
+	shipmentID string) ([]*HistoryEntry, error) {
 
-	var out []*Event
-	for iter.HasNext() {
-		kv, err := iter.Next()
-		if err != nil {
-			return nil, err
-		}
-		var e Event
-		if err := json.Unmarshal(kv.Value, &e); err != nil {
-			return nil, err
-		}
-		out = append(out, &e)
-	}
-	return out, nil
-}
-
-// HistoryEntry is one version of a shipment's state from the ledger history.
-type HistoryEntry struct {
-	TxID      string    `json:"txId"`
-	Timestamp string    `json:"timestamp"`
-	IsDelete  bool      `json:"isDelete"`
-	Value     *Shipment `json:"value"`
-}
-
-// GetShipmentHistory returns the full version history of a shipment's state.
-func (s *SmartContract) GetShipmentHistory(ctx contractapi.TransactionContextInterface, id string) ([]*HistoryEntry, error) {
-	key, err := s.shipmentKey(ctx, id)
+	key, err := s.sensorShipmentKey(ctx, shipmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +469,7 @@ func (s *SmartContract) GetShipmentHistory(ctx contractapi.TransactionContextInt
 	}
 	defer iter.Close()
 
-	var out []*HistoryEntry
+	out := []*HistoryEntry{}
 	for iter.HasNext() {
 		mod, err := iter.Next()
 		if err != nil {
@@ -462,9 +483,9 @@ func (s *SmartContract) GetShipmentHistory(ctx contractapi.TransactionContextInt
 			entry.Timestamp = time.Unix(mod.Timestamp.Seconds, int64(mod.Timestamp.Nanos)).UTC().Format(time.RFC3339)
 		}
 		if !mod.IsDelete {
-			var sh Shipment
-			if err := json.Unmarshal(mod.Value, &sh); err == nil {
-				entry.Value = &sh
+			var ss SensorShipment
+			if err := json.Unmarshal(mod.Value, &ss); err == nil {
+				entry.Value = &ss
 			}
 		}
 		out = append(out, entry)

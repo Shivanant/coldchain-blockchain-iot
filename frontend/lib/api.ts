@@ -1,10 +1,13 @@
 import type {
-  HistoryEntry,
-  Reading,
-  ReadingBatch,
   Role,
-  Shipment,
-  ShipmentEvent,
+  SensorShipment,
+  SensorSimConfig,
+  SensorSimStatus,
+  ShipmentHistoryEntry,
+  StageAttributes,
+  StageData,
+  StageReading,
+  StageSchemaEntry,
 } from "./types";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
@@ -64,61 +67,85 @@ export async function login(username: string, password: string) {
 }
 
 export const health = () => req<{ status: string; ledger: string }>("/api/health");
-export const listShipments = () => req<Shipment[] | null>("/api/shipments");
-export const getShipment = (id: string) => req<Shipment>(`/api/shipments/${id}`);
-export const getHistory = (id: string) => req<HistoryEntry[] | null>(`/api/shipments/${id}/history`);
-export const getBatches = (id: string) => req<ReadingBatch[] | null>(`/api/shipments/${id}/batches`);
-export const getEvents = (id: string) => req<ShipmentEvent[] | null>(`/api/shipments/${id}/events`);
-export const getReadings = (id: string) => req<Reading[] | null>(`/api/shipments/${id}/readings`);
 
-export const createShipment = (body: {
-  id: string;
-  description: string;
-  minTempC: number;
-  maxTempC: number;
-  custodian: string;
-}) => req<Shipment>("/api/shipments", { method: "POST", body: JSON.stringify(body) });
+// ---- shipments + stages (everything straight from the Fabric ledger) ----
 
-export const transferCustody = (id: string, toParty: string) =>
-  req<Shipment>(`/api/shipments/${id}/transfer`, {
-    method: "POST",
-    body: JSON.stringify({ toParty }),
-  });
+export const getStageSchema = () =>
+  req<{ note: string; stages: StageSchemaEntry[] }>("/api/onchain/stage-schema");
 
-export const deliverShipment = (id: string) =>
-  req<Shipment>(`/api/shipments/${id}/deliver`, { method: "POST" });
+export const listShipments = () =>
+  req<SensorShipment[] | null>("/api/onchain/shipments");
 
-// ---- data simulation ----
-export interface SimConfig {
-  intervalMs?: number;
-  deviceId?: string;
-  baseTempC?: number;
-  noiseC?: number;
-  driftCPerMin?: number;
-}
-export interface SimStatus {
+export const registerShipment = (body: {
   shipmentId: string;
-  running: boolean;
-  config?: SimConfig;
-  sent?: number;
-  startedAt?: string;
-  driftC?: number;
+  sensorId: string;
+  description?: string;
+  attributes?: StageAttributes;
+}) =>
+  req<SensorShipment>("/api/onchain/shipments", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const getShipment = (shipmentId: string, sensorId?: string) =>
+  req<SensorShipment>(
+    `/api/onchain/shipments/${encodeURIComponent(shipmentId)}` +
+      (sensorId ? `?sensorId=${encodeURIComponent(sensorId)}` : "")
+  );
+
+export const getShipmentHistory = (shipmentId: string) =>
+  req<ShipmentHistoryEntry[] | null>(
+    `/api/onchain/shipments/${encodeURIComponent(shipmentId)}/history`
+  );
+
+export interface StagePayload {
+  sensorId?: string;
+  attributes?: StageAttributes;
+  readings?: StageReading[];
 }
 
-export const simStart = (id: string, cfg: SimConfig) =>
-  req<SimStatus>(`/api/sim/${id}/start`, { method: "POST", body: JSON.stringify(cfg) });
-export const simStop = (id: string) =>
-  req<{ running: boolean }>(`/api/sim/${id}/stop`, { method: "POST" });
-export const simSpike = (id: string, tempC: number, count: number) =>
-  req<{ injected: number }>(`/api/sim/${id}/spike`, {
+// Flat form: everything (shipmentId, sensorId, stage, attributes) in one body.
+export const postStageData = (
+  body: StagePayload & { shipmentId: string; stage: string }
+) =>
+  req<StageData>("/api/onchain/stage-data", {
     method: "POST",
-    body: JSON.stringify({ tempC, count }),
+    body: JSON.stringify(body),
   });
-export const simStatus = () => req<SimStatus[]>("/api/sim/status");
 
-// Demo buttons: anchor filtered (breach) data on-chain / fetch all data from chain.
-export const anchorFiltered = (id: string) =>
-  req<import("./types").AnchorResult>(`/api/shipments/${id}/anchor-filtered`, { method: "POST" });
+export const getStageData = (shipmentId: string, stage: string) =>
+  req<StageData>(
+    `/api/onchain/shipments/${encodeURIComponent(
+      shipmentId
+    )}/stages/${encodeURIComponent(stage)}`
+  );
 
-export const getChainData = (id: string) =>
-  req<import("./types").ChainData>(`/api/shipments/${id}/chain`);
+export const getAllStageData = (shipmentId: string) =>
+  req<StageData[] | null>(
+    `/api/onchain/shipments/${encodeURIComponent(shipmentId)}/stages`
+  );
+
+// ---- sensor-reading engine (simulated probes → Fabric) ----
+
+export const sensorSimStart = (shipmentId: string, cfg: SensorSimConfig) =>
+  req<SensorSimStatus>(
+    `/api/onchain/sensor-sim/${encodeURIComponent(shipmentId)}/start`,
+    { method: "POST", body: JSON.stringify(cfg) }
+  );
+
+export const sensorSimStop = (shipmentId: string) =>
+  req<{ shipmentId: string; running: boolean }>(
+    `/api/onchain/sensor-sim/${encodeURIComponent(shipmentId)}/stop`,
+    { method: "POST" }
+  );
+
+export const sensorSimStatus = () =>
+  req<SensorSimStatus[]>("/api/onchain/sensor-sim/status");
+
+// fmtLocal converts a UTC/GMT RFC3339 timestamp from the chain into the viewer's
+// local time for display (the API always stores/returns UTC).
+export function fmtLocal(utc: string | undefined | null): string {
+  if (!utc) return "";
+  const d = new Date(utc);
+  return Number.isNaN(d.getTime()) ? String(utc) : d.toLocaleString();
+}

@@ -5,8 +5,8 @@ import { login } from "@/lib/api";
 
 const DEMO = [
   { u: "dev", p: "dev123", role: "developer — full access (demo)" },
-  { u: "seller", p: "seller123", role: "seller — creates shipments, delivers" },
-  { u: "shipper", p: "shipper123", role: "shipper — records readings, transfers custody" },
+  { u: "seller", p: "seller123", role: "seller — registers shipments, posts stage data" },
+  { u: "shipper", p: "shipper123", role: "shipper — streams sensor data, posts stage data" },
   { u: "auditor", p: "auditor123", role: "user — read-only auditor" },
 ];
 

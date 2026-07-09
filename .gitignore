@@ -37,3 +37,6 @@ chaincode/shipment/vendor/
 # ---- OS / editor ----
 .DS_Store
 *.swp
+
+# TypeScript incremental build info
+frontend/tsconfig.tsbuildinfo

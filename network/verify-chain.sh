@@ -30,12 +30,16 @@ peer channel getinfo -c "$CH"
 
 echo
 echo "================ 3. All shipments — read straight from the ledger ==="
-peer chaincode query -C "$CH" -n "$CC" -c '{"Args":["QueryAllShipments"]}' | python3 -m json.tool 2>/dev/null || \
-peer chaincode query -C "$CH" -n "$CC" -c '{"Args":["QueryAllShipments"]}'
+peer chaincode query -C "$CH" -n "$CC" -c '{"Args":["GetAllSensorShipments"]}' | python3 -m json.tool 2>/dev/null || \
+peer chaincode query -C "$CH" -n "$CC" -c '{"Args":["GetAllSensorShipments"]}'
 
 if [[ "${1:-}" != "" ]]; then
   echo
-  echo "================ 4. On-chain history for $1 (immutable trail) ======"
-  peer chaincode query -C "$CH" -n "$CC" -c "{\"Args\":[\"GetShipmentHistory\",\"$1\"]}" | python3 -m json.tool 2>/dev/null || \
-  peer chaincode query -C "$CH" -n "$CC" -c "{\"Args\":[\"GetShipmentHistory\",\"$1\"]}"
+  echo "================ 4. Stage data for $1 (straight from the ledger) ===="
+  peer chaincode query -C "$CH" -n "$CC" -c "{\"Args\":[\"GetAllStageData\",\"$1\"]}" | python3 -m json.tool 2>/dev/null || \
+  peer chaincode query -C "$CH" -n "$CC" -c "{\"Args\":[\"GetAllStageData\",\"$1\"]}"
+  echo
+  echo "================ 5. On-chain history for $1 (immutable trail) ======="
+  peer chaincode query -C "$CH" -n "$CC" -c "{\"Args\":[\"GetSensorShipmentHistory\",\"$1\"]}" | python3 -m json.tool 2>/dev/null || \
+  peer chaincode query -C "$CH" -n "$CC" -c "{\"Args\":[\"GetSensorShipmentHistory\",\"$1\"]}"
 fi
